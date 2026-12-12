@@ -25,6 +25,10 @@ npm test          # uses a fake model, costs nothing
 
 ## Use
 
+Type `kanmuru` inside a git project to open a session. Type what you want done, watch
+the tasks, and use `/help` for commands (`/status`, `/answer`, `/diff`, `/take`,
+`/stop`). The same things work as one-off commands:
+
 Run from inside a git project that has at least one commit.
 
 ```

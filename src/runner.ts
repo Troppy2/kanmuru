@@ -14,6 +14,8 @@ export interface Deps {
   config: Config;
   adapters: Record<string, Adapter>;
   log?: (line: string) => void;
+  /** Set when the user asks to stop. */
+  stopped?: () => string | undefined;
 }
 
 export const integrationDir = (id: string) => join(runDir(id), "integration");
@@ -85,6 +87,7 @@ class Run {
     if (used.costUsd >= limits.usdPerRun) return `the $${limits.usdPerRun} spend limit`;
     if (totalTokens(used) >= limits.tokensPerRun) return `the ${limits.tokensPerRun} token limit`;
     if (this.breach) return this.breach;
+    if (this.deps.stopped?.()) return this.deps.stopped();
     if (this.failedInRow >= limits.failedInRow) return `${this.failedInRow} tasks failed in a row`;
     return undefined;
   }
@@ -299,6 +302,11 @@ class Run {
       }
       const result = await this.call("work", task.model, prompt, dir, task.sessionId, task.id);
       if (this.breach) return this.ask(task, `Stopped: ${this.breach}.`);
+      // A call you interrupted says nothing about the task or the model.
+      if (this.deps.stopped?.()) {
+        task.status = "queued";
+        return;
+      }
       if (!result.ok) {
         // A provider problem is not the task's fault: move to another model.
         this.log(`task ${task.id}: ${task.model} could not run: ${result.error?.split("\n")[0]}`);
@@ -337,6 +345,10 @@ class Run {
       }
 
       const outcome: Outcome = changed.length === 0 ? { redo: "You changed no files." } : await this.accept(task, dir);
+      if (outcome && this.deps.stopped?.()) {
+        task.status = "queued";
+        return;
+      }
       if (!outcome) {
         task.status = "done";
         this.failedInRow = 0;

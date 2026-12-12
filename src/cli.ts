@@ -14,6 +14,7 @@ import type { Adapter, RunState } from "./types.ts";
 
 const HELP = `kanmuru: Claude leads, smaller models do the work.
 
+  kanmuru                        open a session: type goals, watch the work
   kanmuru run "goal" [--test "npm test"] [--setup "npm ci"] [--no-test]
   kanmuru status                 what is happening now
   kanmuru report                 done, waiting, failed, tokens
@@ -37,7 +38,7 @@ Use --repo <path> to point at another project.`;
 
 const say = (line: string) => console.log(line);
 
-function adapters(config: Config, id: string): Record<string, Adapter> {
+export function adapters(config: Config, id: string): Record<string, Adapter> {
   const used = new Set([config.planner, config.reviewer, config.escalation, config.fallback, ...config.workers].map((s) => splitSpec(s)[0]));
   const made: Record<string, Adapter> = {};
   if (used.has("claude")) made.claude = claudeAdapter(config, runDir(id));
@@ -109,6 +110,10 @@ export async function main(argv: string[]): Promise<void> {
   });
   const [command, a, b, c] = positionals;
   const path = resolve(values.repo);
+  if (!command && !values.help && process.stdin.isTTY) {
+    const { shell } = await import("./shell.ts");
+    return shell({ repo: await project(path) });
+  }
   if (!command || values.help) return say(HELP);
 
   switch (command) {
