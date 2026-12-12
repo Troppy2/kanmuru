@@ -3,7 +3,7 @@
  * The footer is erased and drawn again, so the terminal keeps normal scrollback.
  */
 import { emitKeypressEvents, type Key } from "node:readline";
-import { charWidth, fit, pad, width, wrap, type Paint } from "./style.ts";
+import { charWidth, clean, fit, pad, printable, width, wrap, type Paint } from "./style.ts";
 
 const ESC = String.fromCharCode(27);
 
@@ -187,8 +187,9 @@ export class Screen {
     const current = command.wholeLine ? found[2] : before.pop()!;
     const { choices, usage } = command.args(before.filter(Boolean));
     const items = choices
-      .filter((c) => c.text.startsWith(current) && c.text !== current)
-      .map((c) => ({ label: c.text, hint: c.hint ?? "", line: typed.slice(0, typed.length - current.length) + c.text }));
+      // Names can come from a project's files, so odd ones are left out.
+      .filter((c) => printable(c.text) && c.text.startsWith(current) && c.text !== current)
+      .map((c) => ({ label: c.text, hint: clean(c.hint ?? ""), line: typed.slice(0, typed.length - current.length) + c.text }));
     // A word that is already complete is sent as it is, even if a longer one also fits.
     const whole = choices.some((c) => c.text === current);
     return {
@@ -278,7 +279,7 @@ export class Screen {
       below.push(`  ${paint(this.leaving ? "amber" : "gray", left)}${right ? gap + paint("gray", right) : ""}`);
     }
 
-    this.suggestion = view.suggestion ?? "";
+    this.suggestion = view.suggestion && printable(view.suggestion) ? view.suggestion : "";
     const ghost = this.ghost(menu);
     if (ghost && cursor.row === typed.length - 1) {
       const space = inner - width(typed[cursor.row]);
@@ -292,7 +293,7 @@ export class Screen {
     const rule = "─".repeat(size - 2);
     const boxed = shown.map((line, i) => {
       const mark = first + i === 0 ? paint(edge, "❯ ", true) : "  ";
-      const content = this.text.length ? line : paint("gray", fit(view.placeholder, inner));
+      const content = this.text.length ? line : paint("gray", fit(clean(view.placeholder), inner));
       return `${side} ${mark}${pad(content, inner)} ${side}`;
     });
     const lines = ["", ...status, paint(edge, `╭${rule}╮`), ...boxed, paint(edge, `╰${rule}╯`), ...below];

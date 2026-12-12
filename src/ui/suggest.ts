@@ -1,5 +1,6 @@
 /** Every "/" command, and what can follow it. */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { findOpencode } from "../adapters/opencode.ts";
 import type { Config } from "../config.ts";
@@ -25,7 +26,8 @@ export function detected(repo: string): { test: string[]; setup: string[] } {
   let folders: string[] = [];
   try {
     folders = readdirSync(repo, { withFileTypes: true })
-      .filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules")
+      // The name goes into a shell command, so only plain names are used.
+      .filter((e) => e.isDirectory() && /^[\p{L}\p{N}_][\p{L}\p{N}_ .-]*$/u.test(e.name) && e.name !== "node_modules")
       .map((e) => e.name);
   } catch {}
   for (const folder of ["", ...folders]) {
@@ -58,7 +60,7 @@ export function commandList(context: Context): Command[] {
     if (!openModels) {
       openModels = [];
       void Promise.resolve()
-        .then(() => runProcess(findOpencode(settings().opencodePath), ["models"], { cwd: repo, timeoutMs: 60_000 }))
+        .then(() => runProcess(findOpencode(settings().opencodePath), ["models"], { cwd: homedir(), timeoutMs: 60_000 }))
         .then((listed) => {
           openModels = listed.stdout.split("\n").map((m) => m.trim()).filter((m) => m.includes("/")).map((m) => `opencode:${m}`);
           context.refresh();

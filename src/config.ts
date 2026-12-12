@@ -101,9 +101,14 @@ export function merge(base: Config, over: Record<string, unknown>): Config {
   return next;
 }
 
+/** Settings that name programs or servers. A cloned project must not be able to choose those. */
+const YOURS_ONLY = ["opencodePath", "mcp", "providers", "inheritProviders"];
+
 /** Defaults, then ~/.kanmuru/config.json, then kanmuru.config.json in the project. */
 export function loadConfig(repo: string): Config {
-  return merge(merge(DEFAULTS, readJson(globalConfigPath())), readJson(join(repo, "kanmuru.config.json")));
+  const project = readJson(join(repo, "kanmuru.config.json"));
+  for (const key of YOURS_ONLY) delete project[key];
+  return merge(merge(DEFAULTS, readJson(globalConfigPath())), project);
 }
 
 export function editGlobalConfig(edit: (stored: Record<string, unknown>) => void): void {

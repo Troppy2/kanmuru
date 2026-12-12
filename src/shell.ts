@@ -93,7 +93,7 @@ export async function shell(options: ShellOptions): Promise<void> {
   const warn = (text: string) => screen.print(note(columns(), paint, text, "amber"));
   /** Command output, indented under what you typed. */
   const show = (text: string) => screen.print(clean(text).split("\n").flatMap((line) => screen.wrap(line, 2)).map((line) => `  ${line}`).join("\n"));
-  const banner = () => screen.print(welcome({ project: repo, lead: settings.planner, workers: settings.workers, test }, columns(), paint, color));
+  const banner = () => screen.print(welcome({ project: repo, lead: settings.planner, workers: settings.workers, test, setup }, columns(), paint, color));
 
   async function drive(state: RunState): Promise<void> {
     const run = running!;

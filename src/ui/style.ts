@@ -33,6 +33,9 @@ export const clean = (text: string) =>
     .replace(/\t/g, "  ")
     .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, "");
 
+/** No control characters or line breaks: safe to draw and to type for you. */
+export const printable = (text: string) => !/[\u0000-\u001f\u007f-\u009f]/.test(text);
+
 export function charWidth(char: string): number {
   const c = char.codePointAt(0)!;
   if ((c >= 0x300 && c <= 0x36f) || c === 0x200d || (c >= 0xfe00 && c <= 0xfe0f)) return 0;

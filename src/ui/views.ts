@@ -13,7 +13,7 @@ const MARKS: Record<TaskStatus, [string, Tone]> = {
   failed: ["✗", "red"],
 };
 
-export const shortModel = (spec: string) => spec.split(/[:/]/).at(-1)!;
+export const shortModel = (spec: string) => clean(spec.split(/[:/]/).at(-1)!);
 export const tokensOf = (state: RunState) => totalTokens(state.calls.reduce((sum, c) => addUsage(sum, c.usage), noUsage()));
 export const thousands = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 export const clock = (ms: number) => {
@@ -26,12 +26,13 @@ export interface Welcome {
   lead: string;
   workers: string[];
   test?: string;
+  setup?: string;
 }
 
 export function welcome(info: Welcome, columns: number, paint: Paint, color: boolean): string {
   const size = Math.max(30, Math.min(columns - 1, 76));
   const inner = size - 6;
-  const row = (label: string, value: string) => `${paint("gray", pad(label, 9))}${fit(value, inner - 9)}`;
+  const row = (label: string, value: string) => `${paint("gray", pad(label, 9))}${fit(clean(value), inner - 9)}`;
   const logo = inner >= width(LOGO[0]) ? LOGO.map((line) => gradient(paint, line)) : [gradient(paint, "ϟ Kanmuru")];
   const body = [
     ...logo,
@@ -43,6 +44,8 @@ export function welcome(info: Welcome, columns: number, paint: Paint, color: boo
     row("lead", info.lead),
     row("workers", info.workers.map(shortModel).join(", ")),
     row("test", info.test ?? "asked on your first goal"),
+    // A project can bring its own command, so show it before anything runs.
+    ...(info.setup ? [row("setup", info.setup)] : []),
   ];
   const rule = "─".repeat(size - 2);
   const side = paint("blue", "│");

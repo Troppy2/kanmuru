@@ -98,7 +98,7 @@ test("grey suggestions for commands and what follows them", async () => {
         hint: "models",
         args: (before) => ({ choices: (before.length ? ["claude:sonnet", "claude:sonnet-long"] : ["lead", "add"]).map((text) => ({ text })) }),
       },
-      { name: "test", hint: "tests", wholeLine: true, args: () => ({ choices: [{ text: "npm test" }] }) },
+      { name: "test", hint: "tests", wholeLine: true, args: () => ({ choices: [{ text: "npm test" }, { text: `npm${ESC}[2J` }] }) },
     ],
     view: () => ({ status: [], placeholder: "", asking: false, hint: "", right: "", suggestion: "npm test" }),
     submit: (line) => sent.push(line),

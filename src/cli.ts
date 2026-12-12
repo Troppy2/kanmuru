@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { claudeAdapter } from "./adapters/claude.ts";
@@ -173,7 +174,7 @@ export async function main(argv: string[], say: Say = (line) => console.log(line
       say(`File: ${globalConfigPath()}`);
       return say(JSON.stringify(loadConfig(path), null, 2));
     case "models": {
-      const listed = await runProcess(findOpencode(loadConfig(path).opencodePath), ["models"], { cwd: path, timeoutMs: 60_000 });
+      const listed = await runProcess(findOpencode(loadConfig(path).opencodePath), ["models"], { cwd: homedir(), timeoutMs: 60_000 });
       return say(listed.stdout.split("\n").filter((m) => !a || m.includes(a)).map((m) => (m ? `opencode:${m}` : m)).join("\n"));
     }
     case "model": {
