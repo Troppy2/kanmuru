@@ -1,11 +1,13 @@
 import { NO_ATTRIBUTION } from "./attribution.ts";
 import type { Message, Task } from "./types.ts";
 
-export function planPrompt(goal: string, maxTasks: number, test: string | undefined, skills = ""): string {
+export function planPrompt(goal: string, maxTasks: number, test: string | undefined, skills = "", facts = ""): string {
   return `You are the lead of a team of small coding models. Read only what you need from this project, then split the goal into tasks they can do alone.
 
 Goal:
 ${goal}
+${facts ? `\n${facts}\n` : ""}
+If the goal is a question, needs no file changes, or cannot be done without something only the user has, make no tasks. Reply with ANSWER: and then your reply to the user.
 
 Rules:
 - At most ${maxTasks} tasks. Use one task if the goal is small.
@@ -15,7 +17,7 @@ ${test ? `- Work is checked with: ${test}. Ask for tests that this command will 
 - Put tasks that touch the same file in sequence with dependsOn.
 - ${NO_ATTRIBUTION} Do not ask a worker to.
 ${skills ? `\nThe team has these skills (guides). In "skills", name the ones a task's worker should read, usually none or one:\n${skills}\n` : ""}
-Reply with JSON only:
+Otherwise reply with JSON only:
 [{"id":1,"title":"short name","instructions":"what to do","dependsOn":[],"skills":[]}]`;
 }
 
@@ -87,6 +89,12 @@ export function parseReply(text: string): Reply {
     else reply.note = body.trim();
   }
   return reply;
+}
+
+/** The lead's reply in place of a task list, if it gave one. */
+export function parseAnswer(text: string): string | undefined {
+  if (/^\s*(\[|```)/.test(text)) return undefined;
+  return /(?:^|\n)[ \t*]*ANSWER:\**\s*([\s\S]+)/.exec(text)?.[1].trim();
 }
 
 export function parsePlan(text: string, maxTasks: number): Pick<Task, "id" | "title" | "instructions" | "dependsOn" | "skills">[] {

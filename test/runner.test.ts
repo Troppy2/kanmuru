@@ -85,6 +85,21 @@ async function start(script: Script, cfg = config(), repo = project()) {
 const onBranch = (state: RunState, file: string) => git(state.repo, "show", `${state.branch}:${file}`);
 const statuses = (state: RunState) => state.tasks.map((t) => t.status);
 
+test("a question is answered by the lead, with no workers", async () => {
+  const requests: AgentRequest[] = [];
+  const adapter: Adapter = {
+    async run(request) {
+      requests.push(request);
+      return { ok: true, text: "ANSWER: The pad crash is the urgent one.", sessionId: "s", usage: noUsage() };
+    },
+  };
+  const state = await createRun(project(), "what is urgent?");
+  await execute(state, { config: config(), adapters: { fake: adapter } });
+  assert.equal(state.answer, "The pad crash is the urgent one.");
+  assert.equal(state.status, "finished");
+  assert.deepEqual(requests.map((r) => r.role), ["plan"]);
+});
+
 test("plans, works, reviews and merges onto its own branch", async () => {
   const { state, repo } = await start({
     plan: [

@@ -35,6 +35,7 @@ export function status(state: RunState): string {
 }
 
 export function report(state: RunState): string {
+  if (state.answer) return `${state.answer}\n\n${scoreboard(state)}`;
   const lines = [`Run ${state.id}: ${state.status}${state.stopReason ? ` (${state.stopReason})` : ""}`, `Goal: ${state.goal}`];
   const section = (title: string, list: RunState["tasks"], detail: (t: RunState["tasks"][number]) => string | undefined) => {
     if (!list.length) return;

@@ -5,6 +5,7 @@ import { attributionIn, cleanTitle } from "./attribution.ts";
 import { splitSpec, type Config } from "./config.ts";
 import * as git from "./git.ts";
 import { runProcess } from "./proc.ts";
+import { readIssues, wantsIssues } from "./github.ts";
 import * as prompts from "./prompts.ts";
 import { availableSkills, installSkills, pinnedText, skillFile, skillList, skillMenu, type Skill } from "./skills.ts";
 import { newRunId, runDir, saveState, takeAnswer } from "./store.ts";
@@ -153,15 +154,22 @@ class Run {
   }
 
   async plan(): Promise<void> {
-    if (this.state.tasks.length) return;
+    if (this.state.tasks.length || this.state.answer) return;
     const { limits, planner, test } = this.config;
+    let facts = "";
+    if (wantsIssues(this.state.goal)) {
+      this.log("reading your open GitHub issues");
+      facts = await readIssues(this.state.repo, this.state.goal);
+    }
     this.log(`planning with ${planner}`);
     installSkills(this.skills, integrationDir(this.state.id));
-    let prompt = prompts.planPrompt(this.state.goal, limits.tasks, test, skillList(this.skills)) + this.pinned("lead");
+    let prompt = prompts.planPrompt(this.state.goal, limits.tasks, test, skillList(this.skills), facts) + this.pinned("lead");
     let sessionId: string | undefined;
     for (let attempt = 0; ; attempt++) {
       const result = await this.call("plan", planner, prompt, integrationDir(this.state.id), sessionId);
       if (!result.ok) throw new Error(`Planning failed: ${result.error}`);
+      this.state.answer = prompts.parseAnswer(result.text);
+      if (this.state.answer) return;
       try {
         this.state.tasks = prompts.parsePlan(result.text, limits.tasks).map((t) => ({
           ...t,
@@ -344,7 +352,7 @@ class Run {
         continue;
       }
 
-      const outcome: Outcome = changed.length === 0 ? { redo: "You changed no files." } : await this.accept(task, dir);
+      const outcome: Outcome = changed.length === 0 ? { redo: "You changed no files. If the task cannot be done, reply ASK: and say what is missing." } : await this.accept(task, dir);
       if (outcome && this.deps.stopped?.()) {
         task.status = "queued";
         return;

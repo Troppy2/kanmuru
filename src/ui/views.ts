@@ -106,6 +106,11 @@ export function taskRows(tasks: Task[], columns: number, paint: Paint, max = 8):
 }
 
 export function summary(state: RunState, columns: number, paint: Paint, color: boolean, ms?: number): string {
+  if (state.answer) {
+    const spent = [ms === undefined ? "" : clock(ms), `${thousands(tokensOf(state))} tokens`].filter(Boolean).join(" · ");
+    const lines = wrap(clean(state.answer), columns - 3).map((line) => `  ${line}`);
+    return ["", `${paint("blue", "●", true)} ${bold(color, "Answer")}  ${paint("gray", spent)}`, ...lines].join("\n");
+  }
   const done = state.tasks.filter((t) => t.status === "done").length;
   const cost = state.calls.reduce((sum, c) => sum + c.usage.costUsd, 0);
   const good = state.status === "finished" && done === state.tasks.length;

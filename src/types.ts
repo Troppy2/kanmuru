@@ -93,6 +93,8 @@ export interface RunState {
   base: string;
   branch: string;
   status: "planning" | "running" | "finished" | "stopped";
+  /** The lead's reply when the goal needed no tasks. */
+  answer?: string;
   stopReason?: string;
   tasks: Task[];
   calls: Call[];
