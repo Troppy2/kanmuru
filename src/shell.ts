@@ -6,8 +6,9 @@ import { killAll } from "./proc.ts";
 import { createRun, execute } from "./runner.ts";
 import { latestRun, saveState, writeAnswer } from "./store.ts";
 import type { Adapter, RunState } from "./types.ts";
-import { Screen, type Command, type ScreenOptions, type View } from "./ui/screen.ts";
+import { Screen, type ScreenOptions, type View } from "./ui/screen.ts";
 import { clean, painter } from "./ui/style.ts";
+import { commandList, detected } from "./ui/suggest.ts";
 import { clock, event, note, problem, said, shortModel, SPINNER, summary, taskRows, thousands, tokensOf, welcome } from "./ui/views.ts";
 
 export interface ShellOptions {
@@ -19,28 +20,7 @@ export interface ShellOptions {
   adapters?: (config: Config, runId: string) => Record<string, Adapter>;
 }
 
-const COMMANDS: Command[] = [
-  { name: "status", hint: "what each task is doing" },
-  { name: "answer", hint: "<task> <text>: reply to a waiting task", needsArgs: true },
-  { name: "stop", hint: "stop the run (also Esc)" },
-  { name: "resume", hint: "carry on the last run" },
-  { name: "diff", hint: "files the last run changed" },
-  { name: "take", hint: "merge the last run into your branch" },
-  { name: "report", hint: "the last run's report" },
-  { name: "test", hint: "<command>: how to check the work" },
-  { name: "notest", hint: "skip tests" },
-  { name: "setup", hint: "<command>: run once per copy, such as npm ci" },
-  { name: "models", hint: "models OpenCode can use" },
-  { name: "model", hint: "who does what, and changing it" },
-  { name: "skill", hint: "list|hide|show|pin|unpin <name>", needsArgs: true },
-  { name: "mcp", hint: "add|remove <name> ...", needsArgs: true },
-  { name: "config", hint: "show the settings in use" },
-  { name: "clear", hint: "clear the screen" },
-  { name: "help", hint: "every command and key" },
-  { name: "exit", hint: "leave" },
-];
-
-const KEYS = "Change a model: /model lead claude:sonnet (or reviewer, escalation, fallback, add, remove).\nType a goal and press Enter.\nTab completes a command. Up and Down recall what you typed. Esc stops a run.";
+const KEYS = "Change a model: /model lead claude:sonnet (or reviewer, escalation, fallback, add, remove).\nType a goal and press Enter.\nTab or Right takes the grey suggestion. Up and Down pick from the list, or recall what you typed. Esc stops a run.";
 
 /** "a \"b c\"" -> ["a", "b c"] */
 export const splitArgs = (line: string): string[] =>
@@ -65,12 +45,21 @@ export async function shell(options: ShellOptions): Promise<void> {
   let running: { state?: RunState; stop?: string; since: number } | undefined;
   let work: Promise<void> = Promise.resolve();
   let frame = 0;
+  let testGuess: string | undefined;
+  const commands = commandList({
+    repo,
+    settings: () => settings,
+    tasks: () => (running?.state ?? latestRun(repo))?.tasks ?? [],
+    refresh: () => screen.refresh(),
+  });
 
   function view(width: number): View {
     const state = running?.state;
     const right = `${shortModel(settings.planner)} leads ${settings.workers.length} worker${settings.workers.length === 1 ? "" : "s"}`;
     if (pendingGoal !== undefined) {
-      return { status: [], placeholder: "such as npm test, or press Enter for none", asking: true, hint: "How should the work be tested?", right };
+      const likely = testGuess;
+      const placeholder = likely ? `${likely}  (Tab to use it, or Enter for none)` : "such as npm test, or press Enter for none";
+      return { status: [], placeholder, suggestion: likely, asking: true, hint: "How should the work be tested?", right };
     }
     if (!running) return { status: [], placeholder: "Tell Kanmuru what to build", asking: false, hint: "/ for commands", right };
     const what = running.stop ? "Stopping" : state?.tasks.length ? "Working" : "Planning";
@@ -91,7 +80,7 @@ export async function shell(options: ShellOptions): Promise<void> {
     input,
     output,
     paint,
-    commands: COMMANDS,
+    commands,
     view,
     submit: (line) => void handle(line).catch((error: Error) => screen.print(problem(columns(), paint, error.message))),
     interrupt: () => {
@@ -169,7 +158,7 @@ export async function shell(options: ShellOptions): Promise<void> {
     const rest = line.slice(1 + (name?.length ?? 0)).trim();
     switch (name) {
       case "help":
-        return show(`${COMMANDS.map((c) => `/${c.name.padEnd(8)} ${c.hint}`).join("\n")}\n\n${KEYS}`);
+        return show(`${commands.map((c) => `/${c.name.padEnd(8)} ${c.hint}`).join("\n")}\n\n${KEYS}`);
       case "exit":
       case "quit":
         if (running) stop();
@@ -250,6 +239,7 @@ export async function shell(options: ShellOptions): Promise<void> {
     if (running) return say("A run is going. Use /status, /answer or /stop.");
     if (!testDecided) {
       pendingGoal = text;
+      testGuess = detected(repo).test[0];
       return warn("How should I test the work? Type a command, or press Enter for no tests.");
     }
     startGoal(text);

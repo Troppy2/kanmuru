@@ -12,6 +12,37 @@ export interface Command {
   hint: string;
   /** Picking it from the menu fills it in instead of running it. */
   needsArgs?: boolean;
+  /** What can come next, given the words already typed after the name. */
+  args?: (before: string[]) => Arguments;
+  /** Everything after the name is one piece of free text, such as a shell command. */
+  wholeLine?: boolean;
+}
+
+export interface Choice {
+  text: string;
+  hint?: string;
+}
+
+export interface Arguments {
+  choices: Choice[];
+  /** A grey reminder of what goes here. It cannot be accepted. */
+  usage?: string;
+}
+
+/** One row of the menu under the input. */
+interface Item {
+  label: string;
+  hint: string;
+  /** The whole line once accepted. */
+  line: string;
+  command?: Command;
+}
+
+interface Menu {
+  items: Item[];
+  usage: string;
+  /** Enter should take the highlighted row instead of sending the line. */
+  enterAccepts: boolean;
 }
 
 export interface View {
@@ -22,6 +53,8 @@ export interface View {
   asking: boolean;
   hint: string;
   right: string;
+  /** Shown in an empty box; Tab takes it. */
+  suggestion?: string;
 }
 
 export interface ScreenOptions {
@@ -45,6 +78,9 @@ export class Screen {
   private back = 0;
   private draft: string[] = [];
   private picked = 0;
+  /** The highlight was moved with the arrows. */
+  private arrowed = false;
+  private suggestion = "";
   private widths: number[] = [];
   private cursorRow = 0;
   private cursorCol = 0;
@@ -110,9 +146,9 @@ export class Screen {
     this.write(erase + this.frame());
   };
 
+  /** The footer goes first: terminals keep cleared text in scrollback. */
   wipe(): void {
-    this.drawn = false;
-    this.options.output.write(`${ESC}[2J${ESC}[H`);
+    this.options.output.write(`${this.erase()}${ESC}[2J${ESC}[H`);
   }
 
   /** One write per frame, so nothing flickers. */
@@ -130,13 +166,62 @@ export class Screen {
     return `\r${up ? `${ESC}[${up}A` : ""}${ESC}[J`;
   }
 
-  private matches(): Command[] {
+  private menu(): Menu {
+    const none: Menu = { items: [], usage: "", enterAccepts: false };
+    // A recalled line keeps the arrows for history until it is edited.
+    if (this.back) return none;
     const typed = this.text.join("");
-    if (!/^\/\S*$/.test(typed)) return [];
-    const name = typed.slice(1);
-    return this.options.commands
-      .filter((c) => c.name.startsWith(name))
-      .sort((a, b) => Number(b.name === name) - Number(a.name === name));
+    let found = typed.match(/^\/(\S*)$/);
+    if (found) {
+      const name = found[1];
+      const items = this.options.commands
+        .filter((c) => c.name.startsWith(name))
+        .sort((a, b) => Number(b.name === name) - Number(a.name === name))
+        .map((c) => ({ label: `/${c.name}`, hint: c.hint, line: `/${c.name}`, command: c }));
+      return { items, usage: "", enterAccepts: true };
+    }
+    found = typed.match(/^\/(\S+) (.*)$/);
+    const command = found && this.options.commands.find((c) => c.name === found![1]);
+    if (!found || !command?.args) return none;
+    const before = command.wholeLine ? [] : found[2].split(/ +/);
+    const current = command.wholeLine ? found[2] : before.pop()!;
+    const { choices, usage } = command.args(before.filter(Boolean));
+    const items = choices
+      .filter((c) => c.text.startsWith(current) && c.text !== current)
+      .map((c) => ({ label: c.text, hint: c.hint ?? "", line: typed.slice(0, typed.length - current.length) + c.text }));
+    // A word that is already complete is sent as it is, even if a longer one also fits.
+    const whole = choices.some((c) => c.text === current);
+    return {
+      items,
+      usage: current ? "" : (usage ?? ""),
+      enterAccepts: !command.wholeLine && !whole && (current !== "" || this.arrowed),
+    };
+  }
+
+  /** The grey text after the cursor. */
+  private ghost(menu: Menu): string {
+    if (this.at !== this.text.length) return "";
+    const typed = this.text.join("");
+    const item = menu.items[this.picked];
+    if (!item) return menu.usage;
+    return item.line.startsWith(typed) ? item.line.slice(typed.length) : "";
+  }
+
+  /** Takes the suggestion. False when there is nothing to take. */
+  private accept(): boolean {
+    if (!this.text.length && this.suggestion) {
+      this.set(this.suggestion);
+      return true;
+    }
+    const menu = this.menu();
+    const item = menu.items[this.picked];
+    if (!item) return false;
+    const command = item.command;
+    const open = command ? true : !this.options.commands.find((c) => item.line.startsWith(`/${c.name} `))?.wholeLine;
+    this.set(open ? `${item.line} ` : item.line);
+    this.picked = 0;
+    this.arrowed = false;
+    return true;
   }
 
   private frame(): string {
@@ -170,21 +255,34 @@ export class Screen {
     const first = Math.max(0, cursor.row - room + 1);
 
     const below: string[] = [];
-    const found = this.matches();
+    const menu = this.menu();
+    const found = menu.items;
+    this.picked = Math.max(0, Math.min(this.picked, found.length - 1));
     if (found.length) {
-      this.picked = Math.min(this.picked, found.length - 1);
-      const top = Math.max(0, this.picked - 5);
-      for (const [i, command] of found.slice(top, top + 6).entries()) {
+      const rows = Math.max(4, Math.min(12, height - 14));
+      const top = Math.max(0, Math.min(this.picked - rows + 1, found.length - rows));
+      const listed = found.slice(top, top + rows);
+      const column = Math.min(Math.max(8, ...listed.map((item) => width(item.label))), Math.floor(size / 2));
+      for (const [i, item] of listed.entries()) {
         const on = top + i === this.picked;
-        const name = pad(`/${command.name}`, 10);
-        const hint = fit(command.hint, size - 16);
+        const name = pad(fit(item.label, column), column);
+        const hint = fit(item.hint, Math.max(0, size - column - 8));
         below.push(`${on ? paint("blue", "  ❯ ", true) : "    "}${paint(on ? "blue" : "gray", name, on)}  ${paint("gray", hint)}`);
       }
+      const rest = found.length - top - listed.length;
+      if (rest > 0) below.push(paint("gray", `    ${rest} more below (↓)`));
     } else {
       const left = fit(this.leaving ? "Press Ctrl+C again to leave" : view.hint, size - 2);
       const right = view.right && width(left) + width(view.right) + 6 <= size ? view.right : "";
       const gap = " ".repeat(Math.max(0, size - 4 - width(left) - width(right)));
       below.push(`  ${paint(this.leaving ? "amber" : "gray", left)}${right ? gap + paint("gray", right) : ""}`);
+    }
+
+    this.suggestion = view.suggestion ?? "";
+    const ghost = this.ghost(menu);
+    if (ghost && cursor.row === typed.length - 1) {
+      const space = inner - width(typed[cursor.row]);
+      if (space > 1) typed[cursor.row] += paint("gray", fit(ghost, space));
     }
 
     const shown = typed.slice(first, first + room);
@@ -216,14 +314,24 @@ export class Screen {
     const chars = [...text];
     this.text.splice(this.at, 0, ...chars);
     this.at += chars.length;
-    this.picked = 0;
+    this.edited();
+  }
+
+  private edited(): void {
+    this.picked = this.back = 0;
+    this.arrowed = false;
   }
 
   private send(): void {
-    const chosen = this.matches()[this.picked];
-    if (chosen) {
-      this.set(`/${chosen.name}`);
-      if (chosen.needsArgs) {
+    const menu = this.menu();
+    const item = menu.items[this.picked];
+    if (item && menu.enterAccepts) {
+      if (!item.command) {
+        this.accept();
+        return this.refresh();
+      }
+      this.set(item.line);
+      if (item.command.needsArgs) {
         this.insert(" ");
         return this.refresh();
       }
@@ -231,7 +339,7 @@ export class Screen {
     const line = this.text.join("");
     if (line.trim() && this.history.at(-1) !== line) this.history.push(line);
     this.set("");
-    this.back = this.picked = 0;
+    this.edited();
     this.options.submit(line);
     this.refresh();
   }
@@ -273,7 +381,7 @@ export class Screen {
     if (name === "return") return this.send();
     if (name === "enter") return previous === "return" ? undefined : this.send();
 
-    const found = this.matches();
+    const found = this.menu().items;
     if (key?.ctrl && !key.meta) {
       if (name === "c") this.interrupted();
       else if (name === "d" && !this.text.length) return this.close();
@@ -283,12 +391,14 @@ export class Screen {
       else if (name === "u") {
         this.text.splice(0, this.at);
         this.at = 0;
+        this.edited();
       } else if (name === "w") {
         let from = this.at;
         while (from && this.text[from - 1] === " ") from--;
         while (from && this.text[from - 1] !== " ") from--;
         this.text.splice(from, this.at - from);
         this.at = from;
+        this.edited();
       }
       return this.refresh();
     }
@@ -296,21 +406,30 @@ export class Screen {
       if (this.text.length) this.set("");
       else this.options.interrupt();
     } else if (name === "tab") {
-      if (found[this.picked]) this.set(`/${found[this.picked].name} `);
+      this.accept();
+    } else if (name === "right" && this.at === this.text.length) {
+      this.accept();
     } else if (name === "up") {
-      if (found.length) this.picked = (this.picked + found.length - 1) % found.length;
-      else this.browse(1);
+      if (found.length) {
+        this.picked = (this.picked + found.length - 1) % found.length;
+        this.arrowed = true;
+      } else this.browse(1);
     } else if (name === "down") {
-      if (found.length) this.picked = (this.picked + 1) % found.length;
-      else this.browse(-1);
+      if (found.length) {
+        this.picked = (this.picked + 1) % found.length;
+        this.arrowed = true;
+      } else this.browse(-1);
     } else if (name === "left") this.at = Math.max(0, this.at - 1);
     else if (name === "right") this.at = Math.min(this.text.length, this.at + 1);
     else if (name === "home") this.at = 0;
     else if (name === "end") this.at = this.text.length;
     else if (name === "backspace") {
       if (this.at) this.text.splice(--this.at, 1);
-      this.picked = 0;
-    } else if (name === "delete") this.text.splice(this.at, 1);
+      this.edited();
+    } else if (name === "delete") {
+      this.text.splice(this.at, 1);
+      this.edited();
+    }
     else if (str && !key?.meta && str >= " ") this.insert(str);
     this.refresh();
   };

@@ -27,7 +27,8 @@ npm test          # uses a fake model, costs nothing
 
 Type `kanmuru` inside a git project to open a session. Type what you want done, watch
 the tasks, and type `/` for the command menu (`/status`, `/answer`, `/diff`, `/take`,
-`/stop`). Tab completes, Up recalls, Esc stops a run. The same things work as one-off
+`/stop`). A grey suggestion shows what can come next: Tab or Right takes it, Up and Down
+pick from the list. Esc stops a run. The same things work as one-off
 commands:
 
 Run from inside a git project that has at least one commit.
