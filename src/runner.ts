@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { attributionIn, cleanTitle } from "./attribution.ts";
 import { splitSpec, type Config } from "./config.ts";
@@ -129,6 +129,16 @@ class Run {
   pinned(role: "lead" | "workers" | "reviewer"): string {
     const { skills } = this.config;
     return pinnedText(skills[role], this.state.repo, skills.dirs);
+  }
+
+  /** Runs the setup command once per worktree, such as installing dependencies. */
+  async setUp(dir: string): Promise<string | undefined> {
+    const done = `${dir}.ready`;
+    if (!this.config.setup || existsSync(done)) return undefined;
+    const result = await this.shell(this.config.setup, dir);
+    if (result.code !== 0 || result.timedOut) return `Setup failed:\n${tail(`${result.stdout}\n${result.stderr}`)}`;
+    writeFileSync(done, "");
+    return undefined;
   }
 
   /** Changed and new files in your checkout, with a fingerprint of their contents. */
@@ -272,11 +282,9 @@ class Run {
     if (!existsSync(dir)) {
       task.startRef = await git.head(integrationDir(state.id));
       await git.addWorktree(state.repo, dir, taskBranch(state.id, task.id), task.startRef);
-      if (config.setup) {
-        const setup = await this.shell(config.setup, dir);
-        if (setup.code !== 0) return this.fail(task, `Setup failed:\n${tail(`${setup.stdout}\n${setup.stderr}`)}`);
-      }
     }
+    const unready = await this.setUp(dir);
+    if (unready) return this.fail(task, unready);
     installSkills(this.skills, dir);
     this.log(`task ${task.id} on ${task.model}: ${task.title}`);
     const first = () => prompts.workPrompt(task, state.tasks, this.drain(task)) + skillMenu(this.skills, task.skills) + this.pinned("workers");
@@ -386,7 +394,7 @@ class Run {
     let problem = ok ? undefined : "Another task changed the same lines first.";
     if (ok) {
       // Two tasks can pass alone and still break each other.
-      const broken = await this.runTest(integration);
+      const broken = (await this.setUp(integration)) ?? (await this.runTest(integration));
       if (broken) {
         await git.git(integration, "reset", "--hard", before);
         problem = `Together with another task's work: ${broken}`;

@@ -352,3 +352,24 @@ test("a model may not credit itself in files or commit messages", async () => {
   assert.doesNotMatch(await git(state.repo, "log", "--format=%B", state.branch), /Co-Authored-By|Claude/i);
   assert.equal(await onBranch(state, "a.txt"), "good");
 });
+
+test("setup runs in every copy the tests run in, including the merged one", async () => {
+  const repo = project();
+  writeFileSync(join(repo, "setup.js"), 'require("fs").writeFileSync("installed.flag", "")');
+  writeFileSync(join(repo, "needs.js"), 'process.exit(require("fs").existsSync("installed.flag") ? 0 : 1)');
+  writeFileSync(join(repo, ".gitignore"), "installed.flag\n");
+  execFileSync("git", ["add", "-A"], { cwd: repo });
+  execFileSync("git", ["commit", "-q", "-m", "deps"], { cwd: repo });
+  const { state } = await start(
+    {
+      plan: [{ id: 1, title: "one", instructions: "x" }],
+      work: (request) => {
+        write(request, "a.txt", "good");
+        return "done";
+      },
+    },
+    config({ setup: "node setup.js", test: "node needs.js" }),
+    repo,
+  );
+  assert.deepEqual(statuses(state), ["done"]);
+});
