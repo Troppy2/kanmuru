@@ -1,3 +1,4 @@
+import { ledgerPath, samePath } from "./store.ts";
 import { addUsage, noUsage, totalTokens, type Call, type RunState, type Usage } from "./types.ts";
 
 const count = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
@@ -8,23 +9,70 @@ function table(rows: string[][]): string {
   return rows.map((r) => r.map((cell, i) => cell.padEnd(widths[i])).join("  ").trimEnd()).join("\n");
 }
 
+/** Claude Sonnet 5.5 list price per million tokens: the yardstick for "saved". */
+const SONNET = { input: 2, cacheWrite: 2.5, cacheRead: 0.1, output: 10 };
+const dollars = (n: number) => `${n < 0 ? "-" : ""}$${Math.abs(n).toFixed(3)}`;
+
+/**
+ * Work that other models finished, so Claude did not have to. Attempts that led
+ * nowhere saved nothing. Planning and review are not taken off.
+ */
+export function saved(state: RunState): { calls: Call[]; usd: number } {
+  const calls = state.calls.filter(
+    (c) => c.role === "work" && !c.model.startsWith("claude:") && state.tasks.some((t) => t.id === c.task && t.status === "done" && t.model === c.model),
+  );
+  const u = sum(calls);
+  const asSonnet = (u.input * SONNET.input + u.cacheWrite * SONNET.cacheWrite + u.cacheRead * SONNET.cacheRead + u.output * SONNET.output) / 1e6;
+  return { calls, usd: asSonnet - u.costUsd };
+}
+
+const savedAcross = (states: RunState[]) => {
+  const each = states.map(saved);
+  return { calls: each.flatMap((s) => s.calls), usd: each.reduce((total, s) => total + s.usd, 0) };
+};
+
 /** Tokens per model, with how many of the tasks it last held got done. */
-export function scoreboard(state: RunState): string {
+export function scoreboard(...states: RunState[]): string {
   const rows = [["model", "calls", "new in", "cached", "out", "cost", "tasks done"]];
-  const row = (name: string, calls: Call[], score: string) => {
-    const u = sum(calls);
-    rows.push([name, String(calls.length), count(u.input + u.cacheWrite), count(u.cacheRead), count(u.output), `$${u.costUsd.toFixed(3)}`, score]);
+  const calls = states.flatMap((s) => s.calls);
+  const tasks = states.flatMap((s) => s.tasks);
+  const row = (name: string, list: Call[], cost: number, score: string) => {
+    const u = sum(list);
+    rows.push([name, String(list.length), count(u.input + u.cacheWrite), count(u.cacheRead), count(u.output), dollars(cost), score]);
   };
-  for (const model of [...new Set(state.calls.map((c) => c.model))]) {
-    const held = state.tasks.filter((t) => t.model === model);
-    row(
-      model,
-      state.calls.filter((c) => c.model === model),
-      held.length ? `${held.filter((t) => t.status === "done").length}/${held.length}` : "",
-    );
+  for (const model of [...new Set(calls.map((c) => c.model))]) {
+    const held = tasks.filter((t) => t.model === model);
+    const mine = calls.filter((c) => c.model === model);
+    row(model, mine, sum(mine).costUsd, held.length ? `${held.filter((t) => t.status === "done").length}/${held.length}` : "");
   }
-  row("total", state.calls, "");
-  return `${table(rows)}\n\nTotal tokens: ${count(totalTokens(sum(state.calls)))}. Cost is list price, not necessarily what you pay.`;
+  row("total", calls, sum(calls).costUsd, "");
+  const kept = savedAcross(states);
+  row("saved (est.)", kept.calls, kept.usd, "");
+  const note = "saved = finished work done outside Claude, at Sonnet list price";
+  return `${table(rows)}\n${note}\n\nTotal tokens: ${count(totalTokens(sum(calls)))}. Cost is list price, not necessarily what you pay.`;
+}
+
+/** Every run so far, by period, then by model. */
+export function usageReport(states: RunState[], repo: string, now = new Date()): string {
+  if (!states.length) return "Nothing has been run yet.";
+  // Run ids start with the time they began.
+  const since = (days: number) => {
+    const start = new Date(now.getTime() - days * 86_400_000).toISOString().replace(/[-:]/g, "").slice(0, 15);
+    return states.filter((s) => s.id >= start);
+  };
+  const rows = [["", "runs", "tokens", "cost", "saved tokens", "saved cost"]];
+  const periods: [string, RunState[]][] = [
+    ["last 24 hours", since(1)],
+    ["last 7 days", since(7)],
+    ["this project", states.filter((s) => samePath(s.repo, repo))],
+    ["all time", states],
+  ];
+  for (const [name, list] of periods) {
+    const used = sum(list.flatMap((s) => s.calls));
+    const kept = savedAcross(list);
+    rows.push([name, String(list.length), count(totalTokens(used)), dollars(used.costUsd), count(totalTokens(sum(kept.calls))), dollars(kept.usd)]);
+  }
+  return `${table(rows)}\n\nBy model, all time:\n${scoreboard(...states)}\n\nEach new call is also logged in ${ledgerPath()}`;
 }
 
 export function status(state: RunState): string {

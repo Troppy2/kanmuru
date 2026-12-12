@@ -7,10 +7,10 @@ import { findOpencode, opencodeAdapter } from "./adapters/opencode.ts";
 import { editGlobalConfig, globalConfigPath, loadConfig, splitSpec, DEFAULTS, type Config, type McpServer } from "./config.ts";
 import { repoRoot, tryGit } from "./git.ts";
 import { killAll, runProcess } from "./proc.ts";
-import { report, status } from "./report.ts";
+import { report, status, usageReport } from "./report.ts";
 import { createRun, execute } from "./runner.ts";
 import { allSkills, availableSkills, readSkill } from "./skills.ts";
-import { latestRun, runDir, saveState, writeAnswer } from "./store.ts";
+import { allRuns, latestRun, runDir, saveState, writeAnswer } from "./store.ts";
 import type { Adapter, RunState } from "./types.ts";
 
 const HELP = `kanmuru: Claude leads, smaller models do the work.
@@ -19,6 +19,7 @@ const HELP = `kanmuru: Claude leads, smaller models do the work.
   kanmuru run "goal" [--test "npm test"] [--setup "npm ci"] [--no-test]
   kanmuru status                 what is happening now
   kanmuru report                 done, waiting, failed, tokens
+  kanmuru usage                  tokens, cost and savings across all runs
   kanmuru answer <task> "text"   reply to a task that is waiting
   kanmuru resume                 carry on the last run
 
@@ -159,6 +160,8 @@ export async function main(argv: string[], say: Say = (line) => console.log(line
       const config = { ...loadConfig(repo), ...state.commands };
       return work(state, config, say);
     }
+    case "usage":
+      return say(usageReport(allRuns(), await project(path).catch(() => path)));
     case "status":
       return say(status(lastRun(await project(path))));
     case "report":

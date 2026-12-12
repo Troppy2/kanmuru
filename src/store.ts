@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { home } from "./config.ts";
-import type { RunState } from "./types.ts";
+import type { Call, RunState } from "./types.ts";
 
 export const runsDir = () => join(home(), "runs");
 export const runDir = (id: string) => join(runsDir(), id);
@@ -22,7 +22,33 @@ export function saveState(state: RunState): void {
 
 export const loadState = (id: string): RunState => JSON.parse(readFileSync(statePath(id), "utf8"));
 
-const samePath = (a: string, b: string) => {
+export const ledgerPath = () => join(home(), "usage.jsonl");
+
+/** One line per model call, kept even if a run's folder is removed. */
+export function logCall(state: RunState, call: Call): void {
+  const line = { time: new Date().toISOString(), project: state.repo, run: state.id, task: call.task, role: call.role, model: call.model, ...call.usage, ok: call.ok, seconds: call.seconds };
+  try {
+    mkdirSync(home(), { recursive: true });
+    appendFileSync(ledgerPath(), `${JSON.stringify(line)}\n`);
+  } catch {
+    // A log that cannot be written must not stop the run.
+  }
+}
+
+export function allRuns(): RunState[] {
+  if (!existsSync(runsDir())) return [];
+  return readdirSync(runsDir())
+    .sort()
+    .flatMap((id) => {
+      try {
+        return [loadState(id)];
+      } catch {
+        return [];
+      }
+    });
+}
+
+export const samePath = (a: string, b: string) => {
   const clean = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
   return clean(a) === clean(b);
 };

@@ -121,6 +121,7 @@ export function commandList(context: Context): Command[] {
     { name: "diff", hint: "files the last run changed" },
     { name: "take", hint: "merge the last run into your branch" },
     { name: "report", hint: "the last run's report" },
+    { name: "usage", hint: "tokens, cost and savings across all runs" },
     { name: "model", hint: "who does what, and changing it", args: model },
     { name: "models", hint: "models OpenCode can use" },
     { name: "test", hint: "how to check the work", wholeLine: true, args: () => ({ choices: words(...detected(repo).test), usage: "<command>" }) },

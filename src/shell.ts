@@ -205,6 +205,7 @@ export async function shell(options: ShellOptions): Promise<void> {
         if (merged.code === 0) return screen.print(note(columns(), paint, `Merged ${state.branch}. Nothing was pushed.`, "green"));
         return screen.print(problem(columns(), paint, `Git would not merge it:\n${(merged.stderr || merged.stdout).trim()}`));
       }
+      case "usage":
       case "config":
       case "models":
       case "model":

@@ -8,7 +8,7 @@ import { runProcess } from "./proc.ts";
 import { readIssues, wantsIssues } from "./github.ts";
 import * as prompts from "./prompts.ts";
 import { availableSkills, installSkills, pinnedText, skillFile, skillList, skillMenu, type Skill } from "./skills.ts";
-import { newRunId, runDir, saveState, takeAnswer } from "./store.ts";
+import { newRunId, runDir, saveState, takeAnswer, logCall } from "./store.ts";
 import { addUsage, noUsage, totalTokens, WRONG_FOLDER, type Adapter, type AgentResult, type Message, type Role, type RunState, type Task } from "./types.ts";
 
 export interface Deps {
@@ -110,7 +110,9 @@ class Run {
       this.breach = `your checkout at ${this.state.repo} changed during the run. Check it with git status`;
     }
     if (this.breach) result = { ...result, ok: false, error: this.breach };
-    this.state.calls.push({ task, role, model: spec, usage: result.usage, ok: result.ok, seconds });
+    const made = { task, role, model: spec, usage: result.usage, ok: result.ok, seconds };
+    this.state.calls.push(made);
+    logCall(this.state, made);
     saveState(this.state);
     return result;
   }

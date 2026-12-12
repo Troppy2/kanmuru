@@ -1,5 +1,5 @@
 /** How runs, tasks and events look. Pure functions, so they are easy to check. */
-import { scoreboard } from "../report.ts";
+import { saved, scoreboard } from "../report.ts";
 import { addUsage, noUsage, totalTokens, type RunState, type Task, type TaskStatus } from "../types.ts";
 import { bold, clean, fit, gradient, pad, width, wrap, type Paint, type Tone } from "./style.ts";
 
@@ -109,12 +109,13 @@ export function summary(state: RunState, columns: number, paint: Paint, color: b
   if (state.answer) {
     const spent = [ms === undefined ? "" : clock(ms), `${thousands(tokensOf(state))} tokens`].filter(Boolean).join(" · ");
     const lines = wrap(clean(state.answer), columns - 3).map((line) => `  ${line}`);
-    return ["", `${paint("blue", "●", true)} ${bold(color, "Answer")}  ${paint("gray", spent)}`, ...lines].join("\n");
+    const table = state.calls.length ? ["", ...scoreboard(state).split("\n\n")[0].split("\n").map((line) => `  ${paint("gray", fit(line, columns - 3))}`)] : [];
+    return ["", `${paint("blue", "●", true)} ${bold(color, "Answer")}  ${paint("gray", spent)}`, ...lines, ...table].join("\n");
   }
   const done = state.tasks.filter((t) => t.status === "done").length;
   const cost = state.calls.reduce((sum, c) => sum + c.usage.costUsd, 0);
   const good = state.status === "finished" && done === state.tasks.length;
-  const totals = [`${done}/${state.tasks.length} tasks`, ms === undefined ? "" : clock(ms), `${thousands(tokensOf(state))} tokens`, `$${cost.toFixed(3)} list price`];
+  const totals = [`${done}/${state.tasks.length} tasks`, ms === undefined ? "" : clock(ms), `${thousands(tokensOf(state))} tokens`, `$${cost.toFixed(3)} list price`, `saved $${Math.max(0, saved(state).usd).toFixed(3)}`];
   const title = good ? "Done" : state.status === "stopped" ? "Stopped" : state.status === "finished" ? "Needs a look" : "Running";
   const tone: Tone = good ? "green" : title === "Running" ? "blue" : "amber";
   const out = [
