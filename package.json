@@ -1,0 +1,21 @@
+{
+  "name": "kanmuru",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Claude as the boss, smaller models as workers.",
+  "bin": {
+    "kanmuru": "src/cli.ts"
+  },
+  "engines": {
+    "node": ">=23.6"
+  },
+  "scripts": {
+    "typecheck": "tsc",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^5.9.3"
+  }
+}

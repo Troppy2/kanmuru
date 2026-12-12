@@ -1,0 +1,121 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+export type McpServer =
+  | { command: string[]; env?: Record<string, string> }
+  | { url: string; headers?: Record<string, string> };
+
+export interface Limits {
+  parallel: number;
+  tasks: number;
+  minutes: number;
+  /** Tries per model before escalating. */
+  attempts: number;
+  /** Messages and questions per task. */
+  messages: number;
+  failedInRow: number;
+  usdPerCall: number;
+  usdPerRun: number;
+  tokensPerRun: number;
+  callMinutes: number;
+}
+
+export interface Skills {
+  /** List every skill to the agents, who open one only when needed. */
+  onDemand: boolean;
+  /** Skills never offered. */
+  hidden: string[];
+  /** Extra folders that hold skills. */
+  dirs: string[];
+  /** Pinned: pasted whole into that role's prompt, every time. */
+  lead: string[];
+  workers: string[];
+  reviewer: string[];
+}
+
+export interface Config {
+  skills: Skills;
+  planner: string;
+  reviewer: string;
+  workers: string[];
+  /** Takes over a task the workers could not finish. */
+  escalation: string;
+  /** Used when every worker's provider fails. */
+  fallback: string;
+  /** Command that decides whether a task works. */
+  test?: string;
+  /** Command run once in each new worktree, such as "npm ci". */
+  setup?: string;
+  limits: Limits;
+  /** MCP servers workers may use. Nothing else is loaded. */
+  mcp: Record<string, McpServer>;
+  /** Extra OpenCode providers, passed through as written. */
+  providers?: Record<string, unknown>;
+  /** Copy the providers from your own OpenCode config. */
+  inheritProviders: boolean;
+  opencodePath?: string;
+}
+
+export const DEFAULTS: Config = {
+  planner: "claude:opus",
+  reviewer: "claude:sonnet",
+  workers: ["opencode:opencode/deepseek-v4.1-flash-free", "opencode:opencode/big-pickle"],
+  escalation: "claude:sonnet",
+  fallback: "claude:haiku",
+  limits: {
+    parallel: 3,
+    tasks: 10,
+    minutes: 60,
+    attempts: 2,
+    messages: 3,
+    failedInRow: 3,
+    usdPerCall: 1,
+    usdPerRun: 5,
+    tokensPerRun: 5_000_000,
+    callMinutes: 10,
+  },
+  mcp: {},
+  skills: { onDemand: true, hidden: [], dirs: [], lead: [], workers: [], reviewer: [] },
+  inheritProviders: true,
+};
+
+export const home = (): string => process.env.KANMURU_HOME ?? join(homedir(), ".kanmuru");
+
+export const globalConfigPath = (): string => join(home(), "config.json");
+
+export function readJson(path: string): Record<string, unknown> {
+  if (!existsSync(path)) return {};
+  try {
+    return JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
+  } catch (error) {
+    throw new Error(`${path} is not valid JSON: ${(error as Error).message}`);
+  }
+}
+
+export function merge(base: Config, over: Record<string, unknown>): Config {
+  const next = { ...base, ...over } as Config;
+  next.limits = { ...base.limits, ...((over.limits as Partial<Limits>) ?? {}) };
+  next.mcp = { ...base.mcp, ...((over.mcp as Config["mcp"]) ?? {}) };
+  next.skills = { ...base.skills, ...((over.skills as Partial<Skills>) ?? {}) };
+  return next;
+}
+
+/** Defaults, then ~/.kanmuru/config.json, then kanmuru.config.json in the project. */
+export function loadConfig(repo: string): Config {
+  return merge(merge(DEFAULTS, readJson(globalConfigPath())), readJson(join(repo, "kanmuru.config.json")));
+}
+
+export function editGlobalConfig(edit: (stored: Record<string, unknown>) => void): void {
+  const stored = readJson(globalConfigPath());
+  edit(stored);
+  mkdirSync(home(), { recursive: true });
+  writeFileSync(globalConfigPath(), `${JSON.stringify(stored, null, 2)}\n`);
+}
+
+/** "opencode:ollama/x:cloud" -> ["opencode", "ollama/x:cloud"] */
+export function splitSpec(spec: string): [adapter: string, model: string] {
+  const at = spec.indexOf(":");
+  if (at < 1 || at === spec.length - 1) throw new Error(`A model looks like "claude:sonnet" or "opencode:provider/model", not "${spec}".`);
+  return [spec.slice(0, at), spec.slice(at + 1)];
+}

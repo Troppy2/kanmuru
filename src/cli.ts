@@ -1,0 +1,204 @@
+#!/usr/bin/env node
+import { resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { claudeAdapter } from "./adapters/claude.ts";
+import { findOpencode, opencodeAdapter } from "./adapters/opencode.ts";
+import { editGlobalConfig, globalConfigPath, loadConfig, splitSpec, DEFAULTS, type Config, type McpServer } from "./config.ts";
+import { repoRoot, tryGit } from "./git.ts";
+import { killAll, runProcess } from "./proc.ts";
+import { report, status } from "./report.ts";
+import { createRun, execute } from "./runner.ts";
+import { allSkills, availableSkills, readSkill } from "./skills.ts";
+import { latestRun, runDir, saveState, writeAnswer } from "./store.ts";
+import type { Adapter, RunState } from "./types.ts";
+
+const HELP = `kanmuru: Claude leads, smaller models do the work.
+
+  kanmuru run "goal" [--test "npm test"] [--setup "npm ci"] [--no-test]
+  kanmuru status                 what is happening now
+  kanmuru report                 done, waiting, failed, tokens
+  kanmuru answer <task> "text"   reply to a task that is waiting
+  kanmuru resume                 carry on the last run
+
+  kanmuru config                 show the settings in use
+  kanmuru models [filter]        models OpenCode can use
+  kanmuru model add <adapter:model>      add a worker
+  kanmuru model remove <adapter:model>
+  kanmuru mcp add <name> <url>           give workers an MCP server
+  kanmuru mcp add <name> -- <command...>
+  kanmuru mcp remove <name>
+  kanmuru skill list                     your skills, opened only when needed
+  kanmuru skill hide <name>              never offer it (show <name> undoes it)
+  kanmuru skill pin <name> [--for workers|lead|reviewer]   always include it
+  kanmuru skill unpin <name> [--for ...]
+
+Settings: ~/.kanmuru/config.json, or kanmuru.config.json in a project.
+Use --repo <path> to point at another project.`;
+
+const say = (line: string) => console.log(line);
+
+function adapters(config: Config, id: string): Record<string, Adapter> {
+  const used = new Set([config.planner, config.reviewer, config.escalation, config.fallback, ...config.workers].map((s) => splitSpec(s)[0]));
+  const made: Record<string, Adapter> = {};
+  if (used.has("claude")) made.claude = claudeAdapter(config, runDir(id));
+  if (used.has("opencode")) made.opencode = opencodeAdapter(config);
+  const unknown = [...used].filter((name) => !made[name]);
+  if (unknown.length) throw new Error(`No adapter for "${unknown.join(", ")}". Use claude or opencode.`);
+  return made;
+}
+
+async function work(state: RunState, config: Config): Promise<void> {
+  say(`Lead: ${config.planner}. Workers: ${config.workers.join(", ")}.`);
+  say(config.test ? `Tests: ${config.test}` : "No tests: the review is the only check.");
+  say(`Skills offered: ${availableSkills(state.repo, config.skills).length}, opened only when needed.`);
+  for (const role of ["lead", "workers", "reviewer"] as const) {
+    if (config.skills[role].length) say(`Pinned for ${role}: ${config.skills[role].join(", ")}`);
+  }
+  if (Object.keys(config.mcp).length) say(`Workers can use MCP: ${Object.keys(config.mcp).join(", ")}`);
+  process.once("SIGINT", () => {
+    killAll();
+    state.status = "stopped";
+    state.stopReason = "you stopped it";
+    saveState(state);
+    process.exit(130);
+  });
+  await execute(state, { config, adapters: adapters(config, state.id), log: say });
+  say(`\n${report(state)}`);
+}
+
+async function project(path: string): Promise<string> {
+  try {
+    return await repoRoot(path);
+  } catch {
+    throw new Error(`${path} is not a git project. Run "git init" and commit once first.`);
+  }
+}
+
+function lastRun(repo: string): RunState {
+  const state = latestRun(repo);
+  if (!state) throw new Error("There is no run for this project yet.");
+  return state;
+}
+
+function editWorkers(action: string, spec: string): void {
+  splitSpec(spec);
+  editGlobalConfig((stored) => {
+    const workers = (stored.workers as string[] | undefined) ?? DEFAULTS.workers;
+    const rest = workers.filter((w) => w !== spec);
+    stored.workers = action === "add" ? [...rest, spec] : rest;
+    if ((stored.workers as string[]).length === 0) throw new Error("Keep at least one worker.");
+  });
+}
+
+export async function main(argv: string[]): Promise<void> {
+  // Everything after "--" is an MCP server's own command line.
+  const split = argv.indexOf("--");
+  const own = split < 0 ? argv : argv.slice(0, split);
+  const rest = split < 0 ? [] : argv.slice(split + 1);
+  const { values, positionals } = parseArgs({
+    args: own,
+    allowPositionals: true,
+    options: {
+      repo: { type: "string", default: process.cwd() },
+      test: { type: "string" },
+      setup: { type: "string" },
+      "no-test": { type: "boolean" },
+      for: { type: "string", default: "workers" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  const [command, a, b, c] = positionals;
+  const path = resolve(values.repo);
+  if (!command || values.help) return say(HELP);
+
+  switch (command) {
+    case "run": {
+      if (!a) throw new Error('Say what to do: kanmuru run "goal"');
+      const repo = await project(path);
+      const config = loadConfig(repo);
+      if (values.test) config.test = values.test;
+      if (values.setup) config.setup = values.setup;
+      if (values["no-test"]) config.test = undefined;
+      else if (!config.test) throw new Error('Give a test command with --test "...", or pass --no-test.');
+      const dirty = await tryGit(repo, "status", "--porcelain");
+      if (dirty.stdout.trim()) say("Note: uncommitted changes are not included. Workers start from the last commit.");
+      const state = await createRun(repo, a);
+      // Saved so `resume` uses the same commands.
+      state.commands = { test: config.test, setup: config.setup };
+      saveState(state);
+      return work(state, config);
+    }
+    case "resume": {
+      const repo = await project(path);
+      const state = lastRun(repo);
+      const config = { ...loadConfig(repo), ...state.commands };
+      return work(state, config);
+    }
+    case "status":
+      return say(status(lastRun(await project(path))));
+    case "report":
+      return say(report(lastRun(await project(path))));
+    case "answer": {
+      const state = lastRun(await project(path));
+      const task = state.tasks.find((t) => t.id === Number(a));
+      if (!task || !b) throw new Error('Use: kanmuru answer <task> "your answer"');
+      writeAnswer(state.id, task.id, b);
+      return say(state.status === "running" ? "Sent. The run will pick it up." : "Saved. Run: kanmuru resume");
+    }
+    case "config":
+      say(`File: ${globalConfigPath()}`);
+      return say(JSON.stringify(loadConfig(path), null, 2));
+    case "models": {
+      const listed = await runProcess(findOpencode(loadConfig(path).opencodePath), ["models"], { cwd: path, timeoutMs: 60_000 });
+      return say(listed.stdout.split("\n").filter((m) => !a || m.includes(a)).map((m) => (m ? `opencode:${m}` : m)).join("\n"));
+    }
+    case "model": {
+      if ((a !== "add" && a !== "remove") || !b) throw new Error("Use: kanmuru model add <adapter:model>");
+      editWorkers(a, b);
+      return say(`Workers: ${loadConfig(path).workers.join(", ")}`);
+    }
+    case "skill": {
+      const config = loadConfig(path);
+      if (a === "list") {
+        const rows = allSkills(path, config.skills.dirs).map((s) => {
+          const hidden = config.skills.hidden.includes(s.name) ? " (hidden)" : "";
+          return `${s.name}${hidden}: ${s.description}`;
+        });
+        return say(rows.join("\n") || "No skills found.");
+      }
+      const role = values.for as "lead" | "workers" | "reviewer";
+      if (!["hide", "show", "pin", "unpin"].includes(a) || !b || !["lead", "workers", "reviewer"].includes(role)) {
+        throw new Error("Use: kanmuru skill list | hide <name> | show <name> | pin <name> | unpin <name>");
+      }
+      // Fails now, not halfway through a run, if the name is wrong.
+      const size = a === "pin" ? Math.ceil(readSkill(b, path, config.skills.dirs).length / 4) : 0;
+      const key = a === "hide" || a === "show" ? "hidden" : role;
+      editGlobalConfig((stored) => {
+        const skills = { ...DEFAULTS.skills, ...(stored.skills as object) } as Config["skills"];
+        const rest = skills[key].filter((name) => name !== b);
+        stored.skills = { ...skills, [key]: a === "hide" || a === "pin" ? [...rest, b] : rest };
+      });
+      if (a === "pin") return say(`Pinned "${b}" for ${role}: about ${size} tokens on every new task.`);
+      return say(`Done: ${a} "${b}".`);
+    }
+    case "mcp": {
+      if (a === "add" && b && (c || rest.length)) {
+        const server: McpServer = rest.length ? { command: rest } : { url: c };
+        editGlobalConfig((stored) => (stored.mcp = { ...(stored.mcp as object), [b]: server }));
+        return say(`Workers can now use "${b}". Each server adds tokens to every worker call.`);
+      }
+      if (a === "remove" && b) {
+        editGlobalConfig((stored) => delete (stored.mcp as Record<string, unknown> | undefined)?.[b]);
+        return say(`Removed "${b}".`);
+      }
+      throw new Error("Use: kanmuru mcp add <name> <url>, or kanmuru mcp add <name> -- <command...>");
+    }
+    default:
+      throw new Error(`Unknown command "${command}".\n\n${HELP}`);
+  }
+}
+
+main(process.argv.slice(2)).catch((error: Error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});
