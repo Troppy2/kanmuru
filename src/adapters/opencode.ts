@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { home, readJson, type Config } from "../config.ts";
 import { noPushEnv } from "../git.ts";
 import { runProcess } from "../proc.ts";
@@ -10,7 +10,8 @@ import { noUsage, WRONG_FOLDER, type Adapter, type AgentResult, type Usage } fro
 export function findOpencode(configured?: string): string {
   if (configured) return configured;
   if (process.platform !== "win32") return "opencode";
-  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+  // Relative entries would look inside the project.
+  for (const dir of (process.env.PATH ?? "").split(delimiter).filter((d) => isAbsolute(d))) {
     for (const candidate of [join(dir, "opencode.exe"), join(dir, "node_modules/@opencode/cli/bin/opencode.exe")]) {
       if (existsSync(candidate)) return candidate;
     }

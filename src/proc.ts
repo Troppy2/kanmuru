@@ -1,4 +1,20 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
+
+/**
+ * Where a program lives, from the absolute folders on PATH. Windows otherwise looks in
+ * the working folder first, so a project could bring its own git.exe.
+ */
+export function onPath(name: string, path = process.env.PATH ?? ""): string | undefined {
+  const file = process.platform === "win32" && !/\.exe$/i.test(name) ? `${name}.exe` : name;
+  return path
+    .split(delimiter)
+    .map((dir) => dir.replace(/^"(.*)"$/, "$1"))
+    .filter((dir) => isAbsolute(dir))
+    .map((dir) => join(dir, file))
+    .find((full) => existsSync(full));
+}
 
 export interface ProcResult {
   code: number | null;
@@ -22,7 +38,8 @@ const live = new Set<ChildProcess>();
 function killTree(child: ChildProcess): void {
   if (child.pid === undefined) return;
   if (process.platform === "win32") {
-    spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+    const taskkill = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
+    spawnSync(taskkill, ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
   } else {
     try {
       process.kill(-child.pid, "SIGKILL");
@@ -38,7 +55,13 @@ export function killAll(): void {
 
 export function runProcess(command: string, args: string[], options: ProcOptions): Promise<ProcResult> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, {
+    let program = command;
+    if (process.platform === "win32" && !options.shell && !/[\\/]/.test(command)) {
+      const found = onPath(command);
+      if (!found) return resolve({ code: null, stdout: "", stderr: `${command} was not found on PATH`, timedOut: false });
+      program = found;
+    }
+    const child = spawn(program, args, {
       cwd: options.cwd,
       // Some tools (OpenCode) take their folder from PWD, not the real one.
       env: { ...(options.env ?? process.env), PWD: options.cwd },

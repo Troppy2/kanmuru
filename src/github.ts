@@ -2,9 +2,7 @@
  * Open issues for the lead, when the goal is about them. No agent can reach GitHub,
  * so Kanmuru reads them itself with `gh` and hands over the text.
  */
-import { existsSync } from "node:fs";
-import { delimiter, join } from "node:path";
-import { runProcess } from "./proc.ts";
+import { onPath, runProcess } from "./proc.ts";
 
 export interface Issue {
   number: number;
@@ -36,17 +34,10 @@ export function formatIssues(issues: Issue[], trusted: Set<string>, goal: string
   ].join("\n\n");
 }
 
-/** Looked up on PATH only: Windows would otherwise run a gh.exe found in the project. */
-function findGh(): string {
-  if (process.platform !== "win32") return "gh";
-  const found = (process.env.PATH ?? "").split(delimiter).map((dir) => join(dir, "gh.exe")).find((path) => existsSync(path));
-  if (!found) throw new Error("the GitHub CLI (gh) is not installed");
-  return found;
-}
-
 export async function readIssues(repo: string, goal: string): Promise<string> {
   try {
-    const gh = findGh();
+    const gh = onPath("gh");
+    if (!gh) throw new Error("the GitHub CLI (gh) is not installed");
     const run = async (...args: string[]) => {
       const done = await runProcess(gh, args, { cwd: repo, timeoutMs: 30_000 });
       if (done.code !== 0) throw new Error(done.stderr.trim().split("\n")[0]);
