@@ -8,7 +8,7 @@
     "kanmuru": "src/cli.ts"
   },
   "engines": {
-    "node": ">=23.6"
+    "node": ">=24.2"
   },
   "scripts": {
     "typecheck": "tsc",

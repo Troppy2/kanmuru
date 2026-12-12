@@ -23,6 +23,8 @@ const HELP = `kanmuru: Claude leads, smaller models do the work.
 
   kanmuru config                 show the settings in use
   kanmuru models [filter]        models OpenCode can use
+  kanmuru model                          which model does what
+  kanmuru model lead|reviewer|escalation|fallback <adapter:model>
   kanmuru model add <adapter:model>      add a worker
   kanmuru model remove <adapter:model>
   kanmuru mcp add <name> <url>           give workers an MCP server
@@ -36,7 +38,7 @@ const HELP = `kanmuru: Claude leads, smaller models do the work.
 Settings: ~/.kanmuru/config.json, or kanmuru.config.json in a project.
 Use --repo <path> to point at another project.`;
 
-const say = (line: string) => console.log(line);
+type Say = (line: string) => void;
 
 export function adapters(config: Config, id: string): Record<string, Adapter> {
   const used = new Set([config.planner, config.reviewer, config.escalation, config.fallback, ...config.workers].map((s) => splitSpec(s)[0]));
@@ -48,7 +50,7 @@ export function adapters(config: Config, id: string): Record<string, Adapter> {
   return made;
 }
 
-async function work(state: RunState, config: Config): Promise<void> {
+async function work(state: RunState, config: Config, say: Say): Promise<void> {
   say(`Lead: ${config.planner}. Workers: ${config.workers.join(", ")}.`);
   say(config.test ? `Tests: ${config.test}` : "No tests: the review is the only check.");
   say(`Skills offered: ${availableSkills(state.repo, config.skills).length}, opened only when needed.`);
@@ -81,6 +83,23 @@ function lastRun(repo: string): RunState {
   return state;
 }
 
+/** What you call each role, and its name in the config file. */
+const ROLES = { lead: "planner", reviewer: "reviewer", escalation: "escalation", fallback: "fallback" } as const;
+
+function checkSpec(spec: string): void {
+  const [adapter] = splitSpec(spec);
+  if (adapter !== "claude" && adapter !== "opencode") throw new Error(`No adapter for "${adapter}". Use claude or opencode.`);
+}
+
+const roleList = (config: Config) =>
+  [
+    `lead        ${config.planner}`,
+    `workers     ${config.workers.join(", ")}`,
+    `reviewer    ${config.reviewer}`,
+    `escalation  ${config.escalation}  (takes a task the workers could not do)`,
+    `fallback    ${config.fallback}  (stands in for a model that cannot run)`,
+  ].join("\n");
+
 function editWorkers(action: string, spec: string): void {
   splitSpec(spec);
   editGlobalConfig((stored) => {
@@ -91,7 +110,7 @@ function editWorkers(action: string, spec: string): void {
   });
 }
 
-export async function main(argv: string[]): Promise<void> {
+export async function main(argv: string[], say: Say = (line) => console.log(line)): Promise<void> {
   // Everything after "--" is an MCP server's own command line.
   const split = argv.indexOf("--");
   const own = split < 0 ? argv : argv.slice(0, split);
@@ -110,7 +129,7 @@ export async function main(argv: string[]): Promise<void> {
   });
   const [command, a, b, c] = positionals;
   const path = resolve(values.repo);
-  if (!command && !values.help && process.stdin.isTTY) {
+  if (!command && !values.help && process.stdin.isTTY && process.stdout.isTTY) {
     const { shell } = await import("./shell.ts");
     return shell({ repo: await project(path) });
   }
@@ -131,13 +150,13 @@ export async function main(argv: string[]): Promise<void> {
       // Saved so `resume` uses the same commands.
       state.commands = { test: config.test, setup: config.setup };
       saveState(state);
-      return work(state, config);
+      return work(state, config, say);
     }
     case "resume": {
       const repo = await project(path);
       const state = lastRun(repo);
       const config = { ...loadConfig(repo), ...state.commands };
-      return work(state, config);
+      return work(state, config, say);
     }
     case "status":
       return say(status(lastRun(await project(path))));
@@ -158,9 +177,18 @@ export async function main(argv: string[]): Promise<void> {
       return say(listed.stdout.split("\n").filter((m) => !a || m.includes(a)).map((m) => (m ? `opencode:${m}` : m)).join("\n"));
     }
     case "model": {
-      if ((a !== "add" && a !== "remove") || !b) throw new Error("Use: kanmuru model add <adapter:model>");
-      editWorkers(a, b);
-      return say(`Workers: ${loadConfig(path).workers.join(", ")}`);
+      if (!a) return say(roleList(loadConfig(path)));
+      const role = Object.hasOwn(ROLES, a) ? ROLES[a as keyof typeof ROLES] : undefined;
+      if (!b || (!role && a !== "add" && a !== "remove")) {
+        throw new Error("Use: kanmuru model lead|reviewer|escalation|fallback|add|remove <adapter:model>");
+      }
+      // Removing is allowed for any name, so a bad entry can always be taken out.
+      if (a !== "remove") checkSpec(b);
+      if (role) editGlobalConfig((stored) => (stored[role] = b));
+      else editWorkers(a, b);
+      const now = loadConfig(path);
+      if (role && now[role] !== b) say("This project's kanmuru.config.json sets that role, so it still wins here.");
+      return say(roleList(now));
     }
     case "skill": {
       const config = loadConfig(path);
@@ -203,7 +231,10 @@ export async function main(argv: string[]): Promise<void> {
   }
 }
 
-main(process.argv.slice(2)).catch((error: Error) => {
-  console.error(error.message);
-  process.exitCode = 1;
-});
+// The session imports this file too, which must not start a second command.
+if (import.meta.main) {
+  main(process.argv.slice(2)).catch((error: Error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}

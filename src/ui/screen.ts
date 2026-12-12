@@ -1,0 +1,322 @@
+/**
+ * Output scrolls above; a status area and a boxed input stay pinned below it.
+ * The footer is erased and drawn again, so the terminal keeps normal scrollback.
+ */
+import { emitKeypressEvents, type Key } from "node:readline";
+import { charWidth, fit, pad, width, wrap, type Paint } from "./style.ts";
+
+const ESC = String.fromCharCode(27);
+
+export interface Command {
+  name: string;
+  hint: string;
+  /** Picking it from the menu fills it in instead of running it. */
+  needsArgs?: boolean;
+}
+
+export interface View {
+  /** Lines above the input, already painted and cut to the width. */
+  status: string[];
+  placeholder: string;
+  /** Kanmuru is asking something: the box turns amber. */
+  asking: boolean;
+  hint: string;
+  right: string;
+}
+
+export interface ScreenOptions {
+  input: NodeJS.ReadableStream & { setRawMode?: (on: boolean) => unknown };
+  output: NodeJS.WritableStream & { columns?: number; rows?: number };
+  paint: Paint;
+  commands: Command[];
+  view: (width: number) => View;
+  submit: (text: string) => void;
+  /** Stops the running work. False when nothing is running. */
+  interrupt: () => boolean;
+}
+
+export class Screen {
+  readonly closed: Promise<void>;
+  private finish!: () => void;
+  private options: ScreenOptions;
+  private text: string[] = [];
+  private at = 0;
+  private history: string[] = [];
+  private back = 0;
+  private draft: string[] = [];
+  private picked = 0;
+  private widths: number[] = [];
+  private cursorRow = 0;
+  private cursorCol = 0;
+  private drawn = false;
+  private open = false;
+  private pasting = false;
+  private lastKey = "";
+  private leaving?: NodeJS.Timeout;
+
+  constructor(options: ScreenOptions) {
+    this.options = options;
+    this.closed = new Promise((resolve) => (this.finish = resolve));
+  }
+
+  private get columns(): number {
+    return Math.max(32, this.options.output.columns || 80);
+  }
+
+  start(): void {
+    const { input, output } = this.options;
+    this.open = true;
+    emitKeypressEvents(input);
+    input.setRawMode?.(true);
+    input.on("keypress", this.onKey);
+    input.on("end", this.close);
+    input.resume();
+    output.on("resize", this.refresh);
+    process.once("exit", this.restore);
+    output.write(`${ESC}[?2004h`);
+    this.refresh();
+  }
+
+  close = (): void => {
+    if (!this.open) return;
+    this.options.output.write(this.erase());
+    this.open = false;
+    clearTimeout(this.leaving);
+    const { input, output } = this.options;
+    input.off("keypress", this.onKey);
+    input.off("end", this.close);
+    output.off("resize", this.refresh);
+    process.off("exit", this.restore);
+    this.restore();
+    input.pause();
+    this.finish();
+  };
+
+  private restore = (): void => {
+    this.options.input.setRawMode?.(false);
+    this.options.output.write(`${ESC}[?2004l${ESC}[?25h`);
+  };
+
+  /** Adds text to the scrolling part. */
+  print(block: string): void {
+    if (!this.open) return;
+    const erase = this.erase();
+    this.write(`${erase}${block}\n${this.frame()}`);
+  }
+
+  refresh = (): void => {
+    if (!this.open) return;
+    const erase = this.erase();
+    this.write(erase + this.frame());
+  };
+
+  wipe(): void {
+    this.drawn = false;
+    this.options.output.write(`${ESC}[2J${ESC}[H`);
+  }
+
+  /** One write per frame, so nothing flickers. */
+  private write(body: string): void {
+    this.options.output.write(`${ESC}[?2026h${ESC}[?25l${body}${ESC}[?25h${ESC}[?2026l`);
+  }
+
+  private erase(): string {
+    if (!this.drawn) return "";
+    this.drawn = false;
+    // A narrower window wraps the old lines, so count the rows they take now.
+    const columns = this.columns;
+    let up = Math.floor(this.cursorCol / columns);
+    for (let i = 0; i < this.cursorRow; i++) up += Math.max(1, Math.ceil(this.widths[i] / columns));
+    return `\r${up ? `${ESC}[${up}A` : ""}${ESC}[J`;
+  }
+
+  private matches(): Command[] {
+    const typed = this.text.join("");
+    if (!/^\/\S*$/.test(typed)) return [];
+    const name = typed.slice(1);
+    return this.options.commands
+      .filter((c) => c.name.startsWith(name))
+      .sort((a, b) => Number(b.name === name) - Number(a.name === name));
+  }
+
+  private frame(): string {
+    const { paint, output } = this.options;
+    const size = this.columns - 1;
+    const height = output.rows || 30;
+    const view = this.options.view(size);
+    const inner = size - 6;
+
+    const typed: string[] = [""];
+    let cursor = { row: 0, col: 0 };
+    let used = 0;
+    for (let i = 0; i <= this.text.length; i++) {
+      const char = this.text[i];
+      const wide = char && char !== "\n" ? charWidth(char) : 1;
+      if (char !== "\n" && used + wide > inner && (char || i === this.at)) {
+        typed.push("");
+        used = 0;
+      }
+      if (i === this.at) cursor = { row: typed.length - 1, col: used };
+      if (char === undefined) break;
+      if (char === "\n") {
+        typed.push("");
+        used = 0;
+      } else {
+        typed[typed.length - 1] += char;
+        used += wide;
+      }
+    }
+    const room = Math.max(1, Math.min(8, height - 14));
+    const first = Math.max(0, cursor.row - room + 1);
+
+    const below: string[] = [];
+    const found = this.matches();
+    if (found.length) {
+      this.picked = Math.min(this.picked, found.length - 1);
+      const top = Math.max(0, this.picked - 5);
+      for (const [i, command] of found.slice(top, top + 6).entries()) {
+        const on = top + i === this.picked;
+        const name = pad(`/${command.name}`, 10);
+        const hint = fit(command.hint, size - 16);
+        below.push(`${on ? paint("blue", "  ❯ ", true) : "    "}${paint(on ? "blue" : "gray", name, on)}  ${paint("gray", hint)}`);
+      }
+    } else {
+      const left = fit(this.leaving ? "Press Ctrl+C again to leave" : view.hint, size - 2);
+      const right = view.right && width(left) + width(view.right) + 6 <= size ? view.right : "";
+      const gap = " ".repeat(Math.max(0, size - 4 - width(left) - width(right)));
+      below.push(`  ${paint(this.leaving ? "amber" : "gray", left)}${right ? gap + paint("gray", right) : ""}`);
+    }
+
+    const shown = typed.slice(first, first + room);
+    const status = view.status.slice(0, Math.max(0, height - shown.length - below.length - 4));
+    const edge = view.asking ? "amber" : "blue";
+    const side = paint(edge, "│");
+    const rule = "─".repeat(size - 2);
+    const boxed = shown.map((line, i) => {
+      const mark = first + i === 0 ? paint(edge, "❯ ", true) : "  ";
+      const content = this.text.length ? line : paint("gray", fit(view.placeholder, inner));
+      return `${side} ${mark}${pad(content, inner)} ${side}`;
+    });
+    const lines = ["", ...status, paint(edge, `╭${rule}╮`), ...boxed, paint(edge, `╰${rule}╯`), ...below];
+
+    this.widths = lines.map(width);
+    this.cursorRow = 2 + status.length + (cursor.row - first);
+    this.cursorCol = 4 + cursor.col;
+    this.drawn = true;
+    const up = lines.length - 1 - this.cursorRow;
+    return `${lines.join("\n")}${up ? `${ESC}[${up}A` : ""}\r${ESC}[${this.cursorCol}C`;
+  }
+
+  private set(text: string): void {
+    this.text = [...text];
+    this.at = this.text.length;
+  }
+
+  private insert(text: string): void {
+    const chars = [...text];
+    this.text.splice(this.at, 0, ...chars);
+    this.at += chars.length;
+    this.picked = 0;
+  }
+
+  private send(): void {
+    const chosen = this.matches()[this.picked];
+    if (chosen) {
+      this.set(`/${chosen.name}`);
+      if (chosen.needsArgs) {
+        this.insert(" ");
+        return this.refresh();
+      }
+    }
+    const line = this.text.join("");
+    if (line.trim() && this.history.at(-1) !== line) this.history.push(line);
+    this.set("");
+    this.back = this.picked = 0;
+    this.options.submit(line);
+    this.refresh();
+  }
+
+  private browse(step: number): void {
+    const next = Math.min(this.history.length, Math.max(0, this.back + step));
+    if (next === this.back) return;
+    if (this.back === 0) this.draft = this.text;
+    this.back = next;
+    this.set(next ? this.history[this.history.length - next] : this.draft.join(""));
+  }
+
+  private interrupted(): void {
+    if (this.options.interrupt()) return;
+    if (this.text.length) return this.set("");
+    if (this.leaving) return this.close();
+    this.leaving = setTimeout(() => {
+      this.leaving = undefined;
+      this.refresh();
+    }, 2000);
+    this.leaving.unref();
+  }
+
+  private onKey = (str: string | undefined, key: Key | undefined): void => {
+    const name = key?.name ?? "";
+    const previous = this.lastKey;
+    this.lastKey = name;
+    if (name === "paste-start") return void (this.pasting = true);
+    if (name === "paste-end") {
+      this.pasting = false;
+      return this.refresh();
+    }
+    if (this.pasting) {
+      if (name === "return") this.insert("\n");
+      else if (name === "enter") previous === "return" || this.insert("\n");
+      else if (str) this.insert(str === "\t" ? "  " : str.replace(/[\u0000-\u001f\u007f]/g, ""));
+      return;
+    }
+    if (name === "return") return this.send();
+    if (name === "enter") return previous === "return" ? undefined : this.send();
+
+    const found = this.matches();
+    if (key?.ctrl && !key.meta) {
+      if (name === "c") this.interrupted();
+      else if (name === "d" && !this.text.length) return this.close();
+      else if (name === "l") this.wipe();
+      else if (name === "a") this.at = 0;
+      else if (name === "e") this.at = this.text.length;
+      else if (name === "u") {
+        this.text.splice(0, this.at);
+        this.at = 0;
+      } else if (name === "w") {
+        let from = this.at;
+        while (from && this.text[from - 1] === " ") from--;
+        while (from && this.text[from - 1] !== " ") from--;
+        this.text.splice(from, this.at - from);
+        this.at = from;
+      }
+      return this.refresh();
+    }
+    if (name === "escape") {
+      if (this.text.length) this.set("");
+      else this.options.interrupt();
+    } else if (name === "tab") {
+      if (found[this.picked]) this.set(`/${found[this.picked].name} `);
+    } else if (name === "up") {
+      if (found.length) this.picked = (this.picked + found.length - 1) % found.length;
+      else this.browse(1);
+    } else if (name === "down") {
+      if (found.length) this.picked = (this.picked + 1) % found.length;
+      else this.browse(-1);
+    } else if (name === "left") this.at = Math.max(0, this.at - 1);
+    else if (name === "right") this.at = Math.min(this.text.length, this.at + 1);
+    else if (name === "home") this.at = 0;
+    else if (name === "end") this.at = this.text.length;
+    else if (name === "backspace") {
+      if (this.at) this.text.splice(--this.at, 1);
+      this.picked = 0;
+    } else if (name === "delete") this.text.splice(this.at, 1);
+    else if (str && !key?.meta && str >= " ") this.insert(str);
+    this.refresh();
+  };
+
+  /** Wraps plain text to the window, for the scrolling part. */
+  wrap(text: string, indent: number): string[] {
+    return wrap(text, this.columns - 1 - indent);
+  }
+}

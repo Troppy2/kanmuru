@@ -26,8 +26,9 @@ npm test          # uses a fake model, costs nothing
 ## Use
 
 Type `kanmuru` inside a git project to open a session. Type what you want done, watch
-the tasks, and use `/help` for commands (`/status`, `/answer`, `/diff`, `/take`,
-`/stop`). The same things work as one-off commands:
+the tasks, and type `/` for the command menu (`/status`, `/answer`, `/diff`, `/take`,
+`/stop`). Tab completes, Up recalls, Esc stops a run. The same things work as one-off
+commands:
 
 Run from inside a git project that has at least one commit.
 
@@ -53,6 +54,8 @@ and commit messages are written by the runner under your own git name.
 ## Models
 
 ```
+kanmuru model                            # which model does what
+kanmuru model lead claude:sonnet         # also: reviewer, escalation, fallback
 kanmuru models free                    # list what OpenCode can use
 kanmuru model add opencode:nvidia/z-ai/glm-5.3-flash
 kanmuru model add claude:haiku

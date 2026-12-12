@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { DEFAULTS, merge } from "../src/config.ts";
 import { shell, splitArgs } from "../src/shell.ts";
 import { noUsage, type Adapter } from "../src/types.ts";
+import { strip } from "../src/ui/style.ts";
 
 process.env.KANMURU_HOME = mkdtempSync(join(tmpdir(), "kanmuru-shell-"));
 
@@ -32,9 +33,10 @@ test("a session takes a goal, asks how to test it, runs it and merges on /take",
   const output = new PassThrough();
   let seen = "";
   output.on("data", (chunk) => (seen += chunk));
+  const plain = () => strip(seen);
   const until = async (text: string) => {
-    for (let i = 0; i < 600 && !seen.includes(text); i++) await new Promise((r) => setTimeout(r, 50));
-    assert.ok(seen.includes(text), `never saw "${text}" in:\n${seen}`);
+    for (let i = 0; i < 600 && !plain().includes(text); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(plain().includes(text), `never saw "${text}" in:\n${plain()}`);
   };
 
   const session = shell({
@@ -44,7 +46,7 @@ test("a session takes a goal, asks how to test it, runs it and merges on /take",
     config: () => merge(DEFAULTS, { planner: "fake:a", reviewer: "fake:b", workers: ["fake:c"], skills: { onDemand: false } }),
     adapters: () => ({ fake }),
   });
-  await until("Type what you want done");
+  await until("Claude leads");
   input.write("make a file\n");
   await until("How should I test");
   input.write("\n");
