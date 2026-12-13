@@ -276,7 +276,7 @@ export async function shell(options: ShellOptions): Promise<void> {
         if (running) return say("A run is going. Use /status, /answer or /stop.");
         const goal = expand(own, rest);
         // Show what it stands for before anything runs.
-        say(goal.length > 600 ? `${goal.slice(0, 600)}…` : goal);
+        say(`${own.fromProject ? "This project's" : "Your"} /${own.name}:\n${goal.length > 600 ? `${goal.slice(0, 600)}…` : goal}`);
         return begin(goal);
       }
     }

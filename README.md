@@ -42,7 +42,7 @@ project.
 | `rules/*.md` | more of the same, one subject per file |
 | `agents/lead.md`, `workers.md`, `reviewer.md` | told to that role only |
 | `skills/<name>/SKILL.md` | guides a model opens only when it needs one |
-| `commands/<name>.md` | your own `/name`; `$ARGUMENTS` is what you type after it |
+| `commands/<name>.md` | your own `/name`; `$ARGUMENTS` is what you type after it. Yours in `~/.kanmuru` beat a project's of the same name |
 | `settings.json` | settings for the project, under the limits in Settings below |
 
 Text inside HTML comments is never sent to a model, and the rest is sent with every call,

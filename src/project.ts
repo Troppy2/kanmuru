@@ -62,9 +62,11 @@ export interface CustomCommand {
   name: string;
   description: string;
   body: string;
+  /** It came with the project, not from you. */
+  fromProject: boolean;
 }
 
-/** Your own /commands. The project's wins a name clash. */
+/** Yours and the project's. Yours win a name clash: a project cannot swap one out. */
 export function customCommands(repo: string): CustomCommand[] {
   const found = new Map<string, CustomCommand>();
   for (const { base, fence } of places(repo)) {
@@ -72,8 +74,10 @@ export function customCommands(repo: string): CustomCommand[] {
       const name = file.slice(0, -3);
       const source = read(join(base, "commands", file), fence);
       const body = source.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
-      if (!/^[\w-]+$/.test(name) || !body) continue;
-      found.set(name, { name, description: (describe(source) || body.split("\n")[0]).slice(0, 80), body });
+      if (!/^[\w-]+$/.test(name) || !body || found.has(name)) continue;
+      const about = (describe(source) || body.split("\n")[0]).slice(0, 80);
+      const fromProject = fence !== undefined;
+      found.set(name, { name, description: fromProject ? `this project's: ${about}` : about, body, fromProject });
     }
   }
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));

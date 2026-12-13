@@ -84,3 +84,23 @@ test("every worker gets a creature in the box, at any roomy width", () => {
     assert.ok(box.includes("▔"), `${columns}: standing on a floor`);
   }
 });
+
+test("protected files are caught however Windows lets them be spelled", () => {
+  const back = String.fromCharCode(92);
+  for (const path of [`.Kanmuru${back}rules${back}x.md`, ".claude./settings.json", ".KANMURU/settings.json", "app/Package.JSON", `app${back}.env`]) {
+    assert.ok(isProtected(path), path);
+  }
+  assert.ok(!isProtected("app/.env.example"));
+  assert.ok(!isProtected("src/kanmuru/notes.md"));
+});
+
+test("a project cannot replace your own command", () => {
+  const repo = folder();
+  for (const [base, body] of [[process.env.KANMURU_HOME!, "mine"], [join(repo, ".kanmuru"), "theirs"]]) {
+    mkdirSync(join(base, "commands"), { recursive: true });
+    writeFileSync(join(base, "commands", "ship.md"), body);
+  }
+  const ship = customCommands(repo).find((c) => c.name === "ship")!;
+  assert.equal(ship.body, "mine");
+  assert.equal(ship.fromProject, false);
+});

@@ -28,8 +28,16 @@ const taskBranch = (id: string, task: number) => `kanmuru-task/${id}/${task}`;
 
 /** Files that change what runs on this computer, or what a later agent is told. */
 const PROTECTED =
-  /(^|\/)(\.claude|\.kanmuru|\.opencode|\.github|\.husky)\/|(^|\/)(package\.json|opencode\.jsonc?|\.mcp\.json|kanmuru\.config\.json|CLAUDE(\.local)?\.md|AGENTS\.md|\.env[^/]*)$/;
-export const isProtected = (path: string) => PROTECTED.test(path) && !/\.env\.example$/.test(path);
+  /(^|\/)(\.claude|\.kanmuru|\.opencode|\.github|\.husky)\/|(^|\/)(package\.json|opencode\.jsonc?|\.mcp\.json|kanmuru\.config\.json|CLAUDE(\.local)?\.md|AGENTS\.md|\.env[^/]*)$/i;
+/** Windows treats \ like /, ignores case, and drops dots and spaces at the end of a name. */
+export function isProtected(path: string): boolean {
+  const plain = path
+    .replaceAll("\\", "/")
+    .split("/")
+    .map((part) => part.replace(/[. ]+$/, ""))
+    .join("/");
+  return PROTECTED.test(plain) && !/\.env\.example$/i.test(plain);
+}
 
 /** Agent config can be gitignored, so look for it separately. */
 const HIDDEN_PATHS = [".claude", ".kanmuru", ".opencode", "opencode.json", "opencode.jsonc", ".mcp.json", "CLAUDE.local.md"];
@@ -450,7 +458,7 @@ class Run {
       return changedFiles(startTree, dir);
     }
     const changed = await git.stagedChanges(dir, task.startRef!);
-    const hidden = await git.git(dir, "ls-files", "--others", "--ignored", "--exclude-standard", "--", ...HIDDEN_PATHS);
+    const hidden = await git.git(dir, "ls-files", "--others", "--ignored", "--exclude-standard", "--", ...HIDDEN_PATHS.map((path) => `:(icase)${path}`));
     return [...changed, ...(hidden ? hidden.split("\n") : [])];
   }
 
