@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { findOpencode } from "../adapters/opencode.ts";
-import { EFFORTS, EFFORT_ROLES, type Config, type EffortRole } from "../config.ts";
+import { EFFORTS, EFFORT_ROLES, projectSuggests, type Config, type EffortRole } from "../config.ts";
 import { runProcess } from "../proc.ts";
 import { allSkills, type Skill } from "../skills.ts";
 import type { Task } from "../types.ts";
@@ -22,6 +22,13 @@ const words = (...texts: string[]): Choice[] => texts.map((text) => ({ text }));
 
 /** Likely test and setup commands, from what is in the project and its folders. */
 export function detected(repo: string): { test: string[]; setup: string[] } {
+  const asked = projectSuggests(repo);
+  const found = guessed(repo);
+  const first = (own: string | undefined, rest: string[]) => [...new Set(own ? [own, ...rest] : rest)];
+  return { test: first(asked.test, found.test), setup: first(asked.setup, found.setup) };
+}
+
+function guessed(repo: string): { test: string[]; setup: string[] } {
   const found = { test: [] as string[], setup: [] as string[] };
   let folders: string[] = [];
   try {

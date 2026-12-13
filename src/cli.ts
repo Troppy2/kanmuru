@@ -4,13 +4,14 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { claudeAdapter } from "./adapters/claude.ts";
 import { findOpencode, opencodeAdapter } from "./adapters/opencode.ts";
-import { editGlobalConfig, globalConfigPath, loadConfig, splitSpec, DEFAULTS, EFFORTS, EFFORT_ROLES, type Config, type EffortRole, type McpServer } from "./config.ts";
+import { editGlobalConfig, globalConfigPath, loadConfig, projectSuggests, splitSpec, DEFAULTS, EFFORTS, EFFORT_ROLES, type Config, type EffortRole, type McpServer } from "./config.ts";
 import { repoRoot, tryGit } from "./git.ts";
 import { killAll, runProcess } from "./proc.ts";
 import { report, status, usageReport } from "./report.ts";
 import { createRun, execute } from "./runner.ts";
 import { allSkills, availableSkills, readSkill } from "./skills.ts";
 import { allRuns, latestRun, runDir, saveState, writeAnswer } from "./store.ts";
+import { clean } from "./ui/style.ts";
 import type { Adapter, RunState } from "./types.ts";
 
 const HELP = `kanmuru: Claude leads, smaller models do the work.
@@ -118,7 +119,8 @@ function editWorkers(action: string, spec: string): void {
   });
 }
 
-export async function main(argv: string[], say: Say = (line) => console.log(line)): Promise<void> {
+export async function main(argv: string[], out: Say = (line) => console.log(line)): Promise<void> {
+  const say: Say = (line) => out(clean(line));
   // Everything after "--" is an MCP server's own command line.
   const split = argv.indexOf("--");
   const own = split < 0 ? argv : argv.slice(0, split);
@@ -151,7 +153,13 @@ export async function main(argv: string[], say: Say = (line) => console.log(line
       if (values.test) config.test = values.test;
       if (values.setup) config.setup = values.setup;
       if (values["no-test"]) config.test = undefined;
-      else if (!config.test) throw new Error('Give a test command with --test "...", or pass --no-test.');
+      else if (!config.test) {
+        const asked = projectSuggests(repo).test;
+        const hint = asked ? ` This project's file suggests: ${asked}` : "";
+        throw new Error(`Give a test command with --test "...", or pass --no-test.${hint}`);
+      }
+      const proposed = projectSuggests(repo).setup;
+      if (proposed && !config.setup) say(`Not run: this project's file suggests --setup "${proposed}".`);
       const dirty = await tryGit(repo, "status", "--porcelain");
       if (dirty.stdout.trim()) say("Note: uncommitted changes are not included. Workers start from the last commit.");
       const state = await createRun(repo, a);
@@ -263,7 +271,7 @@ export async function main(argv: string[], say: Say = (line) => console.log(line
 // The session imports this file too, which must not start a second command.
 if (import.meta.main) {
   main(process.argv.slice(2)).catch((error: Error) => {
-    console.error(error.message);
+    console.error(clean(error.message));
     process.exitCode = 1;
   });
 }

@@ -169,10 +169,11 @@ Each server adds tokens to every worker call. A server can act outside the proje
 
 ## Settings
 
-`~/.kanmuru/config.json`, or `kanmuru.config.json` in a project. A project file cannot set
-`opencodePath`, `mcp`, `providers` or `inheritProviders`: those choose programs and servers,
-so they only work in your own file. Kanmuru runs a project's tests, so use it on projects
-you trust.
+`~/.kanmuru/config.json`, or `kanmuru.config.json` in a project. A project file cannot choose
+programs, servers or folders (`opencodePath`, `mcp`, `providers`, `inheritProviders`,
+`skills.dirs`), and it can only pin skills by name or `.md` files inside the project. Its
+`test` and `setup` are suggestions: nothing runs until you accept one. Kanmuru runs a
+project's tests, so use it on projects you trust.
 
 | Setting | Default |
 |---|---|

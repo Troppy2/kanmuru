@@ -1,6 +1,6 @@
 /** The interactive session: type a goal, watch the work, steer with "/". */
 import { adapters as realAdapters, main } from "./cli.ts";
-import { loadConfig, type Config } from "./config.ts";
+import { loadConfig, projectSuggests, type Config } from "./config.ts";
 import { git, tryGit } from "./git.ts";
 import { killAll } from "./proc.ts";
 import { createRun, execute } from "./runner.ts";
@@ -98,7 +98,7 @@ export async function shell(options: ShellOptions): Promise<void> {
   const warn = (text: string) => screen.print(note(columns(), paint, text, "warn"));
   /** Command output, indented under what you typed. */
   const show = (text: string) => screen.print(clean(text).split("\n").flatMap((line) => screen.wrap(line, 2)).map((line) => `  ${line}`).join("\n"));
-  const greeting = (beat?: number) => welcome({ project: repo, lead: settings.planner, workers: settings.workers, reviewer: settings.reviewer, effort: settings.effort, test, setup }, columns(), paint, color, beat);
+  const greeting = (beat?: number) => welcome({ project: repo, lead: settings.planner, workers: settings.workers, reviewer: settings.reviewer, effort: settings.effort, test, setup, suggests: setup ? undefined : projectSuggests(repo).setup }, columns(), paint, color, beat);
   /** Moving needs the whole welcome on screen, with the input under it. */
   const fits = (text: string) => text.split("\n").length + 6 <= (output.rows || 30);
 

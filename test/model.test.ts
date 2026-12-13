@@ -23,6 +23,11 @@ test("each role's model can be changed, on either harness", async () => {
   assert.match(said.at(-1)!, /lead\s+opencode:opencode\/big-pickle/);
   await assert.rejects(run("lead", "gemini:pro"), /claude or opencode/);
   await assert.rejects(run("boss", "claude:opus"), /Use:/);
+  // Whatever is printed cannot drive the terminal.
+  const escape = String.fromCharCode(27);
+  writeFileSync(join(project, "kanmuru.config.json"), JSON.stringify({ reviewer: `claude:${escape}]0;x` }));
+  await run();
+  assert.ok(!said.at(-1)!.includes(escape));
 });
 
 test("effort is set per role, and only known levels get through", async () => {

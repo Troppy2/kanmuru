@@ -41,6 +41,8 @@ export interface Welcome {
   effort?: Partial<Record<"lead" | "workers" | "reviewer", string>>;
   test?: string;
   setup?: string;
+  /** A setup command the project's file proposes, not yet accepted. */
+  suggests?: string;
 }
 
 interface Hire {
@@ -118,6 +120,7 @@ export function welcome(info: Welcome, columns: number, paint: Paint, color: boo
     ...(info.test ? [line(`checks with ${clean(info.test)}`)] : []),
     // A project can bring its own command, so show it before anything runs.
     ...(info.setup ? [line(`sets up with ${clean(info.setup)}`)] : []),
+    ...(info.suggests ? [line(`this project suggests /setup ${clean(info.suggests)}`)] : []),
     line("/model swaps a critter, /effort sets how hard they think"),
   ].join("\n");
 }

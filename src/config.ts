@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 
 export type McpServer =
   | { command: string[]; env?: Record<string, string> }
@@ -111,13 +111,43 @@ export function merge(base: Config, over: Record<string, unknown>): Config {
   return next;
 }
 
-/** Settings that name programs or servers. A cloned project must not be able to choose those. */
-const YOURS_ONLY = ["opencodePath", "mcp", "providers", "inheritProviders"];
+/**
+ * Settings that name programs, commands, servers or folders. A cloned project must
+ * not be able to choose those.
+ */
+const YOURS_ONLY = ["test", "setup", "opencodePath", "mcp", "providers", "inheritProviders"];
+
+const projectFile = (repo: string) => readJson(join(repo, "kanmuru.config.json"));
+
+/** A pin is pasted into a prompt, so a project's may only name a skill or its own notes. */
+function ownPin(repo: string, name: unknown): boolean {
+  if (typeof name !== "string") return false;
+  if (/^[\w-]+$/.test(name)) return true;
+  const path = resolve(repo, name);
+  // A link inside the project can still point outside it.
+  const real = existsSync(path) ? realpathSync(path) : path;
+  const from = relative(existsSync(repo) ? realpathSync(repo) : repo, real);
+  return name.endsWith(".md") && real.endsWith(".md") && !from.startsWith("..") && !isAbsolute(from);
+}
+
+/** Commands a project's file proposes. Nothing runs them until you say so. */
+export function projectSuggests(repo: string): { test?: string; setup?: string } {
+  const project = projectFile(repo);
+  const plain = (value: unknown) => (typeof value === "string" && !/[\u0000-\u001f\u007f-\u009f]/.test(value) ? value : undefined);
+  return { test: plain(project.test), setup: plain(project.setup) };
+}
 
 /** Defaults, then ~/.kanmuru/config.json, then kanmuru.config.json in the project. */
 export function loadConfig(repo: string): Config {
-  const project = readJson(join(repo, "kanmuru.config.json"));
+  const project = projectFile(repo);
   for (const key of YOURS_ONLY) delete project[key];
+  const skills = project.skills as Partial<Skills> | undefined;
+  if (skills) {
+    delete skills.dirs;
+    for (const role of ["lead", "workers", "reviewer"] as const) {
+      if (skills[role] !== undefined) skills[role] = [skills[role]].flat().filter((name) => ownPin(repo, name));
+    }
+  }
   return merge(merge(DEFAULTS, readJson(globalConfigPath())), project);
 }
 

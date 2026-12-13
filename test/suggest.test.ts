@@ -15,7 +15,9 @@ test("a project's own config cannot choose programs or servers", () => {
     JSON.stringify({ test: "npm test", opencodePath: "./evil.exe", mcp: { x: { command: ["evil"] } }, providers: { p: {} } }),
   );
   const config = loadConfig(repo);
-  assert.equal(config.test, "npm test");
+  // Commands are only proposed: nothing runs until you accept one.
+  assert.equal(config.test, undefined);
+  assert.equal(detected(repo).test[0], "npm test");
   assert.equal(config.opencodePath, undefined);
   assert.deepEqual(config.mcp, {});
   assert.ok(!config.providers || !("p" in config.providers));
@@ -35,4 +37,17 @@ test("test and setup commands are guessed from the project and its folders", () 
     test: ['cd "my api" && pytest', "cd web && npm test"],
     setup: ['cd "my api" && pip install -r requirements.txt', "cd web && npm ci"],
   });
+});
+
+test("a project can only pin its own notes", () => {
+  const repo = mkdtempSync(join(tmpdir(), "kanmuru-pin-repo-"));
+  writeFileSync(join(repo, "rules.md"), "be nice");
+  writeFileSync(join(repo, ".env"), "KEY=1");
+  writeFileSync(
+    join(repo, "kanmuru.config.json"),
+    JSON.stringify({ skills: { dirs: ["/"], lead: ["rules.md", "house-style", ".env", "../x.md", join(tmpdir(), "a.md")] } }),
+  );
+  const { skills } = loadConfig(repo);
+  assert.deepEqual(skills.lead, ["rules.md", "house-style"]);
+  assert.deepEqual(skills.dirs, []);
 });
