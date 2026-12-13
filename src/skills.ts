@@ -1,6 +1,6 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Skills } from "./config.ts";
 
 /** Where skills are copied inside a worktree, so a worker can open them. */
@@ -10,6 +10,18 @@ export interface Skill {
   name: string;
   description: string;
   dir: string;
+  /** Set for a project's own skill: nothing of it may be read from outside here. */
+  fence?: string;
+}
+
+/** Where a path really leads, links followed, is inside the folder. */
+export function within(root: string, path: string): boolean {
+  try {
+    const from = relative(realpathSync(root), realpathSync(path));
+    return !from.startsWith("..") && !isAbsolute(from);
+  } catch {
+    return false;
+  }
 }
 
 const skillDirs = (repo: string, extra: string[] = []) => [
@@ -37,12 +49,14 @@ export function describe(source: string): string {
 /** Every skill on this computer and in the project. The project's wins a name clash. */
 export function allSkills(repo: string, extra: string[] = []): Skill[] {
   const found = new Map<string, Skill>();
+  const own = join(repo, ".claude", "skills");
   for (const root of skillDirs(repo, extra)) {
     if (!existsSync(root)) continue;
+    const fence = root === own ? repo : undefined;
     for (const name of readdirSync(root)) {
       const file = join(root, name, "SKILL.md");
-      if (found.has(name) || !existsSync(file)) continue;
-      found.set(name, { name, description: describe(readFileSync(file, "utf8")), dir: join(root, name) });
+      if (found.has(name) || !existsSync(file) || (fence && !within(fence, file))) continue;
+      found.set(name, { name, description: describe(readFileSync(file, "utf8")), dir: join(root, name), fence });
     }
   }
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
@@ -67,6 +81,7 @@ export function installSkills(skills: Skill[], worktree: string): void {
       dereference: true,
       filter: (path) => {
         if (basename(path) === "node_modules" || basename(path) === ".git") return false;
+        if (skill.fence && !within(skill.fence, path)) return false;
         const file = statSync(path);
         return file.isDirectory() || ([".md", ".txt"].includes(extname(path).toLowerCase()) && file.size < 200_000);
       },

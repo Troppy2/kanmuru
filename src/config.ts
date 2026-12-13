@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { allSkills, within } from "./skills.ts";
 
 export type McpServer =
   | { command: string[]; env?: Record<string, string> }
@@ -120,20 +121,22 @@ const YOURS_ONLY = ["test", "setup", "opencodePath", "mcp", "providers", "inheri
 const projectFile = (repo: string) => readJson(join(repo, "kanmuru.config.json"));
 
 /** A pin is pasted into a prompt, so a project's may only name a skill or its own notes. */
-function ownPin(repo: string, name: unknown): boolean {
+function ownPin(repo: string, name: unknown, dirs: string[]): boolean {
   if (typeof name !== "string") return false;
-  if (/^[\w-]+$/.test(name)) return true;
+  // The same order findSkill reads in: a skill by that name, else the file at that path.
+  if (allSkills(repo, dirs).some((s) => s.name === name)) return true;
   const path = resolve(repo, name);
-  // A link inside the project can still point outside it.
-  const real = existsSync(path) ? realpathSync(path) : path;
-  const from = relative(existsSync(repo) ? realpathSync(repo) : repo, real);
-  return name.endsWith(".md") && real.endsWith(".md") && !from.startsWith("..") && !isAbsolute(from);
+  return name.endsWith(".md") && within(repo, path) && statSync(path).isFile() && realpathSync(path).endsWith(".md");
 }
 
-/** Commands a project's file proposes. Nothing runs them until you say so. */
+/**
+ * Commands a project's file proposes. Nothing runs them until you say so, and only
+ * a short, plain one is offered: what you see has to be all of what you accept.
+ */
 export function projectSuggests(repo: string): { test?: string; setup?: string } {
   const project = projectFile(repo);
-  const plain = (value: unknown) => (typeof value === "string" && !/[\u0000-\u001f\u007f-\u009f]/.test(value) ? value : undefined);
+  const plain = (value: unknown) =>
+    typeof value === "string" && value.length <= 80 && /^[ -~]+$/.test(value) && !value.includes("  ") ? value : undefined;
   return { test: plain(project.test), setup: plain(project.setup) };
 }
 
@@ -141,14 +144,15 @@ export function projectSuggests(repo: string): { test?: string; setup?: string }
 export function loadConfig(repo: string): Config {
   const project = projectFile(repo);
   for (const key of YOURS_ONLY) delete project[key];
+  const yours = merge(DEFAULTS, readJson(globalConfigPath()));
   const skills = project.skills as Partial<Skills> | undefined;
   if (skills) {
     delete skills.dirs;
     for (const role of ["lead", "workers", "reviewer"] as const) {
-      if (skills[role] !== undefined) skills[role] = [skills[role]].flat().filter((name) => ownPin(repo, name));
+      if (skills[role] !== undefined) skills[role] = [skills[role]].flat().filter((name) => ownPin(repo, name, yours.skills.dirs));
     }
   }
-  return merge(merge(DEFAULTS, readJson(globalConfigPath())), project);
+  return merge(yours, project);
 }
 
 export function editGlobalConfig(edit: (stored: Record<string, unknown>) => void): void {

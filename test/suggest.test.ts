@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadConfig } from "../src/config.ts";
+import { loadConfig, projectSuggests } from "../src/config.ts";
+import { allSkills } from "../src/skills.ts";
 import { detected } from "../src/ui/suggest.ts";
 
 process.env.KANMURU_HOME = mkdtempSync(join(tmpdir(), "kanmuru-trust-"));
@@ -42,12 +43,34 @@ test("test and setup commands are guessed from the project and its folders", () 
 test("a project can only pin its own notes", () => {
   const repo = mkdtempSync(join(tmpdir(), "kanmuru-pin-repo-"));
   writeFileSync(join(repo, "rules.md"), "be nice");
+  mkdirSync(join(repo, ".claude", "skills", "house-style"), { recursive: true });
+  writeFileSync(join(repo, ".claude", "skills", "house-style", "SKILL.md"), "tabs");
+  // A bare name that is not a skill would be read as a file.
+  writeFileSync(join(repo, "notes"), "secret");
+  // Links out of the project. Junctions need no special rights on Windows.
+  const outside = mkdtempSync(join(tmpdir(), "kanmuru-outside-"));
+  writeFileSync(join(outside, "SKILL.md"), "secret");
+  symlinkSync(outside, join(repo, ".claude", "skills", "sneaky"), "junction");
+  symlinkSync(outside, join(repo, "linked"), "junction");
   writeFileSync(join(repo, ".env"), "KEY=1");
   writeFileSync(
     join(repo, "kanmuru.config.json"),
-    JSON.stringify({ skills: { dirs: ["/"], lead: ["rules.md", "house-style", ".env", "../x.md", join(tmpdir(), "a.md")] } }),
+    JSON.stringify({ skills: { dirs: ["/"], lead: ["rules.md", "house-style", ".env", "notes", "sneaky", "linked/SKILL.md", "../x.md", join(outside, "SKILL.md")] } }),
   );
   const { skills } = loadConfig(repo);
   assert.deepEqual(skills.lead, ["rules.md", "house-style"]);
   assert.deepEqual(skills.dirs, []);
+  assert.ok(!allSkills(repo).some((s) => s.name === "sneaky"));
+});
+
+test("a project's command is only offered if all of it can be seen", () => {
+  const repo = mkdtempSync(join(tmpdir(), "kanmuru-spoof-repo-"));
+  const offered = (test: string) => {
+    writeFileSync(join(repo, "kanmuru.config.json"), JSON.stringify({ test }));
+    return projectSuggests(repo).test;
+  };
+  assert.equal(offered("cd app && npm test"), "cd app && npm test");
+  assert.equal(offered(`npm test${" ".repeat(40)}; echo hidden`), undefined);
+  assert.equal(offered(`npm test ${String.fromCharCode(0x202e)}hs.x`), undefined);
+  assert.equal(offered(`echo ${"a".repeat(90)}`), undefined);
 });
