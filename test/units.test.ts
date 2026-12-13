@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { attributes } from "../src/attribution.ts";
 import { claudeArgs, parseClaude } from "../src/adapters/claude.ts";
-import { opencodeConfig, parseEvents, parseJsonc, samePath, sessionDirectory, turnUsage, withVariant } from "../src/adapters/opencode.ts";
+import { agentFor, mcpProblems, opencodeConfig, parseEvents, parseJsonc, samePath, sessionDirectory, signInPage, turnUsage, withVariant } from "../src/adapters/opencode.ts";
 import { runProcess } from "../src/proc.ts";
 import { DEFAULTS, merge, splitSpec } from "../src/config.ts";
 import { noPushEnv } from "../src/git.ts";
@@ -34,7 +34,47 @@ test("OpenCode workers are denied everything but reading, editing and listed MCP
   assert.ok(rules.some((r) => r.action === "docs_*" && r.effect === "allow"));
   assert.ok(!rules.some((r) => r.action === "shell" || r.action === "bash"));
   assert.ok(!made.agents["kanmuru-read"].permissions.some((r) => r.action === "edit"));
-  assert.deepEqual(made.mcp.servers.docs, { type: "local", command: ["node", "s.js"], environment: undefined });
+  assert.deepEqual(made.mcp.servers.docs, { type: "local", command: ["node", "s.js"], environment: undefined, codemode: false });
+  assert.ok(!rules.some((r) => r.action === "execute"), "code mode would bring web requests with it");
+});
+
+test("the lead gets MCP servers too, and a guarded run gives them to nobody", () => {
+  const config = merge(DEFAULTS, { mcp: { docs: { url: "http://x" } } });
+  const lead = claudeArgs({ ...request, role: "plan" }, config, "mcp.json");
+  assert.ok(lead.includes("--mcp-config") && lead.includes("mcp__docs"));
+  assert.ok(!claudeArgs({ ...request, role: "plan", mcp: false }, config, "mcp.json").includes("--mcp-config"));
+  assert.ok(!claudeArgs({ ...request, role: "review" }, config, "mcp.json").includes("--mcp-config"));
+
+  const agents = opencodeConfig(merge(config, { shell: "allow" })).agents;
+  const can = (name: string, action: string) => agents[name as keyof typeof agents].permissions.some((r) => r.action === action && r.effect === "allow");
+  for (const role of ["work", "plan"] as const) {
+    const open = agentFor({ ...request, role, shell: true });
+    assert.ok(can(open, "shell") && can(open, "docs_*"));
+    const calm = agentFor({ ...request, role });
+    assert.ok(!can(calm, "shell") && can(calm, "docs_*"));
+    const guarded = agentFor({ ...request, role, mcp: false });
+    assert.ok(!can(guarded, "shell") && !can(guarded, "docs_*"));
+  }
+  assert.equal(agentFor({ ...request, role: "review", shell: true }), "kanmuru-read");
+});
+
+test("finds the sign-in page in what OpenCode prints", () => {
+  const url = "http://x/authorize?response_type=code&client_id=a&state=b";
+  assert.equal(signInPage(`|  ${url}`), url);
+  assert.equal(signInPage("Connected to http://x/mcp"), undefined);
+});
+
+test("says which MCP servers are missing, and what to do about it", () => {
+  const states = [
+    { name: "a", status: { status: "connected" } },
+    { name: "b", status: { status: "needs_auth" } },
+    { name: "c", status: { status: "failed", error: "ECONNREFUSED" } },
+  ];
+  assert.deepEqual(mcpProblems(["a", "b", "c", "d"], states), [
+    'MCP server "b" needs a sign-in: /mcp login b',
+    'MCP server "c" did not connect (ECONNREFUSED)',
+    'MCP server "d" did not connect',
+  ]);
 });
 
 test("reads OpenCode's events, comments in its config, and the newest turn's tokens", () => {

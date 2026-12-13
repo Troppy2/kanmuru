@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { claudeAdapter } from "./adapters/claude.ts";
-import { findOpencode, opencodeAdapter } from "./adapters/opencode.ts";
+import { findOpencode, opencodeAdapter, opencodeLogin } from "./adapters/opencode.ts";
 import { editGlobalConfig, globalConfigPath, loadConfig, projectSuggests, splitSpec, DEFAULTS, EFFORTS, EFFORT_ROLES, type Config, type EffortRole, type McpServer } from "./config.ts";
 import { repoRoot, tryGit } from "./git.ts";
 import { killAll, runProcess } from "./proc.ts";
@@ -36,8 +36,9 @@ const HELP = `kanmuru: Claude leads, smaller models do the work.
   kanmuru model remove <adapter:model>
   kanmuru effort <role|all> <low|medium|high|xhigh|max|default>   how hard it thinks
   kanmuru shell <ask|allow|deny>          whether workers may run shell commands
-  kanmuru mcp add <name> <url>           give workers an MCP server
+  kanmuru mcp add <name> <url>           give the lead and workers an MCP server
   kanmuru mcp add <name> -- <command...>
+  kanmuru mcp login <name>               sign OpenCode models in to it
   kanmuru mcp remove <name>
   kanmuru skill list                     your skills, opened only when needed
   kanmuru skill hide <name>              never offer it (show <name> undoes it)
@@ -66,7 +67,7 @@ async function work(state: RunState, config: Config, say: Say): Promise<void> {
   for (const role of ["lead", "workers", "reviewer"] as const) {
     if (config.skills[role].length) say(`Pinned for ${role}: ${config.skills[role].join(", ")}`);
   }
-  if (Object.keys(config.mcp).length) say(`Workers can use MCP: ${Object.keys(config.mcp).join(", ")}`);
+  if (Object.keys(config.mcp).length) say(`The lead and workers can use MCP: ${Object.keys(config.mcp).join(", ")}`);
   process.once("SIGINT", () => {
     killAll();
     state.status = "stopped";
@@ -123,6 +124,17 @@ function editWorkers(action: string, spec: string): void {
     stored.workers = action === "add" ? [...rest, spec] : rest;
     if ((stored.workers as string[]).length === 0) throw new Error("Keep at least one worker.");
   });
+}
+
+/** A remote server that answers "who are you?" needs a sign-in. */
+async function needsSignIn(url: string): Promise<boolean> {
+  try {
+    const hello = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "kanmuru", version: "1" } } };
+    const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify(hello), signal: AbortSignal.timeout(5000) });
+    return response.status === 401;
+  } catch {
+    return false;
+  }
 }
 
 export async function main(argv: string[], out: Say = (line) => console.log(line)): Promise<void> {
@@ -280,8 +292,19 @@ export async function main(argv: string[], out: Say = (line) => console.log(line
     case "mcp": {
       if (a === "add" && b && (c || rest.length)) {
         const server: McpServer = rest.length ? { command: rest } : { url: c };
+        if ("url" in server && !/^https?:\/\//i.test(server.url)) throw new Error(`"${server.url}" is not a web address. For a program, use: mcp add ${b} -- <command...>`);
         editGlobalConfig((stored) => (stored.mcp = { ...(stored.mcp as object), [b]: server }));
-        return say(`Workers can now use "${b}". Each server adds tokens to every worker call.`);
+        say(`The lead and workers can now use "${b}". Each server adds tokens to every call.`);
+        if ("url" in server && (await needsSignIn(server.url))) say(`It wants a sign-in: mcp login ${b}`);
+        return;
+      }
+      if (a === "login" && b) {
+        const config = loadConfig(path);
+        const server = config.mcp[b];
+        if (!server || !("url" in server)) throw new Error(`"${b}" is not a server with a web address. See: config`);
+        say(`Signing in to ${b}. Your browser opens: approve it there.`);
+        if (!(await opencodeLogin(config, b, say))) throw new Error(`The sign-in did not finish. Check that ${server.url} is running, then try again.`);
+        return say(`Signed in. OpenCode models can use ${b} now.`);
       }
       if (a === "remove" && b) {
         editGlobalConfig((stored) => delete (stored.mcp as Record<string, unknown> | undefined)?.[b]);

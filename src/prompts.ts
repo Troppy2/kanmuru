@@ -96,7 +96,7 @@ First line of your reply: PICK: A or PICK: B.`;
 export const parsePick = (text: string): 0 | 1 => (/PICK:\**\s*\**B\b/i.test(text) ? 1 : 0);
 
 export function askPrompt(goal: string, notes: string, shell: boolean): string {
-  return `Answer the user's question about this project. Read what you need. Do not change anything, and do not plan tasks.
+  return `Answer the user's question about this project. Read what you need. Do not change any files, and do not plan tasks.
 ${shell ? LEAD_SHELL : READ_HELP}
 
 Question:
@@ -113,6 +113,15 @@ ${focus ? `Look closely at: ${focus}\n` : ""}Report real problems only: bugs, se
 ${diff}
 </diff>`;
 }
+
+export const mcpLine = (names: string[]) =>
+  names.length
+    ? `\nYou have these MCP servers: ${names.join(", ")}. Use them when the goal is about what they hold. If it needs only them and no file changes, do it yourself and reply ANSWER: with what you did. Change something on a server only when the user asked for that change.\n`
+    : "";
+/** A model told nothing about a missing server goes looking for it in your files. */
+export const mcpMissing = (problems: string[]) =>
+  `\n\nNot connected right now, so you have none of their tools:\n${problems.map((p) => `- ${p}`).join("\n")}\nIf the goal needs one of these, say it is not connected and repeat why, then stop. Do not search files for it or use something else in its place.\n`;
+export const TOO_BIG = "\nThis folder is too big to build in, so make no tasks. Do what you can yourself, or say which project folder to open Kanmuru in. Reply with ANSWER:.\n";
 
 export const followUp = (reason: string, messages: Message[]) => `${reason}${inbox(messages)}`;
 

@@ -176,7 +176,8 @@ class Run {
       const { callMinutes, idleMinutes } = this.config.limits;
       // A shell starts only in a copy: a worker's, or the lead's once there is one.
       const shell = this.config.shell === "allow" && (role === "work" || (role === "plan" && cwd !== this.state.repo));
-      result = await adapter.run({ role, prompt, cwd, shell, model, sessionId, effort, timeoutMs: callMinutes * 60_000, idleMs: idleMinutes * 60_000, signal: abort.signal, onEvent: seat?.event });
+      const mcp = !this.state.guarded && (role === "work" || role === "plan");
+      result = await adapter.run({ role, prompt, cwd, shell, mcp, model, sessionId, effort, timeoutMs: callMinutes * 60_000, idleMs: idleMinutes * 60_000, signal: abort.signal, onEvent: seat?.event });
     } catch (error) {
       result = { ok: false, text: "", usage: noUsage(), error: (error as Error).message };
     }
@@ -360,11 +361,10 @@ class Run {
     if (wantsIssues(this.state.goal)) {
       this.log("reading your open GitHub issues");
       facts += await readIssues(this.state.repo, this.state.goal);
-      if (this.config.shell === "allow") {
-        this.state.guarded = true;
-        this.guard();
-        this.log("this goal reads GitHub issues, so commands need your OK in this run");
-      }
+      // Other people wrote that text: no unattended commands, no MCP servers.
+      this.state.guarded = true;
+      if (this.config.shell === "allow" || Object.keys(this.config.mcp).length) this.log("this goal reads GitHub issues, so commands need your OK and MCP servers are off");
+      this.guard();
     }
     this.log(`planning with ${planner}`);
     let shared: string[] = [];
@@ -381,6 +381,9 @@ class Run {
     const commands = this.config.shell === "allow" && this.planDir() !== this.state.repo;
     if (existsSync(integrationDir(this.state.id))) installSkills(this.skills, integrationDir(this.state.id));
     let prompt = prompts.planPrompt(this.state.goal, limits.tasks, test, skillList(this.skills), facts, shared, commands) + (this.state.kind === "debug" ? prompts.DEBUG_PLAN : "") + this.pinned("lead");
+    if (!this.state.guarded) prompt += prompts.mcpLine(Object.keys(this.config.mcp));
+    // Better said now than after a plan that can never be copied.
+    if (this.state.isGit === false && !this.state.gitRepo && !shadow.fits(this.state.repo)) prompt += prompts.TOO_BIG;
     let sessionId: string | undefined;
     for (let attempt = 0; ; attempt++) {
       const result = await this.lead(prompt, sessionId);

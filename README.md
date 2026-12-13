@@ -274,16 +274,27 @@ skills are not included.
 
 ## MCP servers
 
-Workers get none of yours unless you add them.
+The lead and the workers get the servers you add here, and no others: not the ones set up in
+Claude Code, claude.ai or OpenCode.
 
 ```
 kanmuru mcp add docs https://example.com/mcp
 kanmuru mcp add files -- npx -y some-mcp-server
+kanmuru mcp login docs                  # a server that wants you to sign in
 kanmuru mcp remove docs
 ```
 
-Each server adds tokens to every worker call. A server can act outside the project
-(a browser server drives your real browser), so add only what a task needs.
+In a session it is `/mcp ...`. An address that starts with http is a web server; anything else
+is a program, and goes after `--`. `mcp login` opens your browser, where you approve it. That
+signs in OpenCode's models; a Claude model may not share the sign-in.
+
+A server that is not connected is named once, with what to do about it, and the model is told
+not to go looking for a stand-in. OpenCode needs a few
+seconds to connect, so calls with servers take that much longer to start.
+
+Each server adds tokens to every call. A server can act outside the project (a browser server
+drives your real browser, others can create or delete your data) and is used **without asking**,
+so add only what a task needs. A run that reads GitHub issues has MCP servers off.
 
 ## Settings
 

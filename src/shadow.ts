@@ -44,6 +44,16 @@ export function listFiles(root: string, maxFiles = MAX_FILES, maxBytes = MAX_BYT
   return files;
 }
 
+/** Whether the folder is small enough to copy and build in. */
+export function fits(root: string): boolean {
+  try {
+    listFiles(root);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** What git tracks or would add: ignored files stay out. Undefined outside git. */
 export async function gitFiles(root: string): Promise<string[] | undefined> {
   const out = await git.tryGit(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard");

@@ -38,6 +38,8 @@ export interface AgentRequest {
   timeoutMs: number;
   /** Set only when cwd is a copy Kanmuru made. Commands run only if you also allow them. */
   shell?: boolean;
+  /** False keeps the MCP servers out. Only the lead and workers ever get them. */
+  mcp?: boolean;
   /** Silence this long means it hung. */
   idleMs?: number;
   signal?: AbortSignal;

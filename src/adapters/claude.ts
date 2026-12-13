@@ -31,7 +31,7 @@ export function claudeArgs(request: AgentRequest, config: Config, mcpFile?: stri
   ];
   if (work) args.push("--permission-mode", "acceptEdits");
   const allowed = shell ? ["Bash"] : [];
-  if (work && mcpFile) {
+  if ((work || request.role === "plan") && request.mcp !== false && mcpFile) {
     args.push("--mcp-config", mcpFile);
     allowed.push(...Object.keys(config.mcp).map((name) => `mcp__${name}`));
   }

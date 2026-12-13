@@ -61,7 +61,7 @@ async function once(d: Direct, spec: string, sessionId: string | undefined): Pro
     if (!adapter) throw new Error(`There is no "${name}" adapter.`);
     const { callMinutes, idleMinutes } = d.config.limits;
     const effort = d.config.effort[d.role === "plan" ? "lead" : d.role === "review" ? "reviewer" : "workers"];
-    result = await adapter.run({ role: d.role, prompt: d.prompt, cwd: d.copy ?? d.repo, shell: Boolean(d.copy) && d.role === "plan", model, sessionId, effort, timeoutMs: callMinutes * 60_000, idleMs: idleMinutes * 60_000, signal: abort.signal, onEvent: seat.event });
+    result = await adapter.run({ role: d.role, prompt: d.prompt, cwd: d.copy ?? d.repo, shell: Boolean(d.copy) && d.role === "plan", mcp: d.role === "plan", model, sessionId, effort, timeoutMs: callMinutes * 60_000, idleMs: idleMinutes * 60_000, signal: abort.signal, onEvent: seat.event });
   } catch (error) {
     result = { ok: false, text: "", usage: noUsage(), error: (error as Error).message };
   }
