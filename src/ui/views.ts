@@ -98,7 +98,13 @@ function lineup(crew: Hire[], room: number, paint: Paint, color: boolean, beat?:
   const cell = Math.min(22, Math.floor(room / perRow));
   // Everyone hops on their own count, so they never jump as one.
   const hop = (seat: number) => beat !== undefined && (beat + seat * 5) % 16 < 2;
-  const mascot = beat !== undefined && beat % 23 === 22 ? "kanmuru-blink" : "kanmuru";
+  const mascot = beat !== undefined
+    ? beat % 23 === 22
+      ? "kanmuru-blink"
+      : beat % 12 < 4
+      ? "kanmuru-perked"
+      : "kanmuru"
+    : "kanmuru";
   const middle = (part: string) => pad(centered(part, cell), cell);
   const lines: string[] = [];
   for (let first = 0; first < seats.length; first += perRow) {
