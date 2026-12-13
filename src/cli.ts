@@ -230,11 +230,11 @@ export async function main(argv: string[], out: Say = (line) => console.log(line
       return say(roleList(now));
     }
     case "shell": {
-      if (!b || !["ask", "allow", "deny"].includes(b)) {
+      if (!a || !["ask", "allow", "deny"].includes(a)) {
         throw new Error('Use: kanmuru shell <ask|allow|deny>');
       }
-      editGlobalConfig((stored) => (stored.shell = b));
-      return say(`Workers may ${b === "ask" ? "ask before running" : b === "allow" ? "run without asking" : "not run"} shell commands.`);
+      editGlobalConfig((stored) => (stored.shell = a));
+      return say(`Workers may ${a === "ask" ? "ask before running" : a === "allow" ? "run without asking" : "not run"} shell commands.`);
     }
     case "skill": {
       const config = loadConfig(path);
