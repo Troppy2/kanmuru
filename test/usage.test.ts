@@ -26,12 +26,12 @@ const state = {
 } as RunState;
 
 test("only finished work outside Claude counts as saved, and every call is logged", () => {
-  // 1M input at $2 and 100k output at $10 a million.
+  // 1M input at $2 and 100k output at $10 a million, minus $1 for the plan call.
   assert.equal(saved(state).calls.length, 1);
-  assert.equal(saved(state).usd, 3);
-  assert.match(scoreboard(state), /saved \(est\.\)\s+1\s+1000\.0k\s+0\s+100\.0k\s+\$3\.000/);
+  assert.equal(saved(state).usd, 2);
+  assert.match(scoreboard(state), /saved \(est\.\)\s+1\s+1000\.0k\s+0\s+100\.0k\s+\$2\.000/);
   const report = usageReport([state], "C:/p", new Date("2026-12-12T12:00:00Z"));
-  assert.match(report, /last 24 hours\s+1\s+3300\.0k\s+\$1\.000\s+1100\.0k\s+\$3\.000/);
+  assert.match(report, /last 24 hours\s+1\s+3300\.0k\s+\$1\.000\s+1100\.0k\s+\$2\.000/);
   logCall(state, state.calls[0]);
   assert.equal(JSON.parse(readFileSync(ledgerPath(), "utf8")).model, "claude:opus");
 });

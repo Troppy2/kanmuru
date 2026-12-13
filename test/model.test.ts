@@ -19,9 +19,9 @@ test("each role's model can be changed, on either harness", async () => {
   assert.equal(config.planner, "opencode:opencode/big-pickle");
   assert.equal(config.reviewer, "claude:haiku");
   assert.ok(config.workers.includes("claude:haiku"));
+  await run("lead", "gemini:pro");
   await run();
-  assert.match(said.at(-1)!, /lead\s+opencode:opencode\/big-pickle/);
-  await assert.rejects(run("lead", "gemini:pro"), /claude or opencode/);
+  assert.match(said.at(-1)!, /lead\s+gemini:pro/);
   await assert.rejects(run("boss", "claude:opus"), /Use:/);
   // Whatever is printed cannot drive the terminal.
   const escape = String.fromCharCode(27);

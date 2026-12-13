@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { home, readJson, type Config } from "../config.ts";
+import { home, readJson, editGlobalConfig, redact, type Config } from "../config.ts";
 import { noPushEnv } from "../git.ts";
 import { mcpMissing } from "../prompts.ts";
 import { runProcess } from "../proc.ts";
@@ -58,11 +58,19 @@ export function opencodeConfig(config: Config, inherited: Record<string, unknown
       name,
       // codemode off: tools are offered directly. Its "execute" tool can also make web requests.
       "url" in server
-        ? { type: "remote", url: server.url, headers: server.headers, codemode: false }
+        ? {
+            type: "remote",
+            url: server.url,
+            headers: {
+              ...server.headers,
+              ...(server.token ? { Authorization: `Bearer ${server.token}` } : {}),
+            },
+            codemode: false,
+          }
         : { type: "local", command: server.command, environment: server.env, codemode: false },
     ]),
   );
-  const shell = config.shell === "allow" ? [rule("shell", "allow")] : [];
+  const shell = config.shell === "allow" || config.shell === "dangerous" ? [rule("shell", "allow")] : [];
   const edits = [...read, rule("edit", "allow")];
   return {
     $schema: "https://opencode.ai/config.json",
@@ -150,6 +158,24 @@ export function samePath(a: string, b: string): boolean {
   return clean(a) === clean(b);
 }
 
+/** Pure function: extract an MCP access token from plain text.
+ *  Only looks for `access_token=...` or a JSON `access_token` field.
+ *  No filesystem access – the caller (opencodeLogin) handles the auth file. */
+export function parseMcpToken(text: string): string | undefined {
+  // First try to find it in the raw output (e.g. "access_token=..." or "?access_token=...")
+  const match = text.match(/(?:[?&])?access_token=([^\s&]+)/);
+  if (match) return match[1];
+
+  // Try JSON parse of the full output for an access_token field
+  try {
+    const obj = JSON.parse(text);
+    if (obj.access_token) return String(obj.access_token);
+  } catch {
+    // not JSON, skip
+  }
+  return undefined;
+}
+
 /** Token counts for the newest turn of an exported session. */
 export function turnUsage(exported: string): Usage {
   const usage = noUsage();
@@ -227,8 +253,39 @@ export async function opencodeLogin(config: Config, name: string, say: (text: st
     },
   });
   const tail = `${rest}\n${result.stderr}`.replace(plain, "").trim();
-  if (tail) say(tail.slice(-800));
-  return result.code === 0 && !result.timedOut;
+  if (tail) say(redact(tail.slice(-800)));
+
+  // Extract the access token from the output or stored auth file
+  let token = parseMcpToken(tail);
+
+  // Fall back to reading OpenCode's stored mcp-auth.json, keyed by server name
+  if (!token) {
+    const dataDir = join(
+      process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"),
+      "opencode",
+    );
+    const authPath = join(dataDir, "mcp-auth.json");
+    if (existsSync(authPath)) {
+      try {
+        const auth = parseJsonc(readFileSync(authPath, "utf8"));
+        // Auth file is keyed by server name: { "<server>": { access_token: "..." } }
+        const serverAuth = auth[name];
+        if (serverAuth?.access_token) token = String(serverAuth.access_token);
+        else if (serverAuth?.token) token = String(serverAuth.token);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // Only save the token on a successful login
+  const loginSuccess = result.code === 0 && !result.timedOut;
+  if (loginSuccess && token) {
+    editGlobalConfig((s) => {
+      s.mcp[name].token = token;
+    });
+  }
+  return loginSuccess && !!token;
 }
 
 interface McpState {

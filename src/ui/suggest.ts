@@ -3,7 +3,10 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { findOpencode } from "../adapters/opencode.ts";
-import { EFFORTS, EFFORT_ROLES, projectSuggests, type Config, type EffortRole } from "../config.ts";
+import { findGemini } from "../adapters/gemini.ts";
+import { findGroq } from "../adapters/groq.ts";
+import { findOpenRouter } from "../adapters/openrouter.ts";
+import { EFFORTS, EFFORT_ROLES, profiles, projectSuggests, testedModels, type Config, type EffortRole } from "../config.ts";
 import { runProcess } from "../proc.ts";
 import { customCommands } from "../project.ts";
 import { allSkills, type Skill } from "../skills.ts";
@@ -83,20 +86,65 @@ function builtIn(context: Context): Command[] {
   const { repo, settings } = context;
   let skills: Skill[] | undefined;
   let openModels: string[] | undefined;
+  let geminiModels: string[] | undefined;
+  let groqModels: string[] | undefined;
+  let openrouterModels: string[] | undefined;
 
   /** OpenCode takes a moment to list its models, so they arrive after the first look. */
   const models = (): Choice[] => {
+    const tested = testedModels();
+    if (tested.length) {
+      const claude = ["claude:opus", "claude:sonnet", "claude:haiku", "claude:fable"].map((text) => ({ text }));
+      return [...claude, ...tested.map((t) => ({ text: t.model, hint: `${t.seconds}s${t.lead ? "" : ", worker only"}` }))];
+    }
     if (!openModels) {
       openModels = [];
       void Promise.resolve()
         .then(() => runProcess(findOpencode(settings().opencodePath), ["models"], { cwd: homedir(), timeoutMs: 60_000 }))
         .then((listed) => {
-          openModels = listed.stdout.split("\n").map((m) => m.trim()).filter((m) => m.includes("/")).map((m) => `opencode:${m}`);
+          openModels = listed.stdout.split("\n").flatMap((line) => line.split(",").map((m) => m.trim()).filter((m) => m.includes("/"))).map((m) => `opencode:${m}`);
           context.refresh();
         })
         .catch(() => {});
     }
-    return words(...new Set(["claude:opus", "claude:sonnet", "claude:haiku", "claude:fable", ...settings().workers, ...openModels]));
+    if (!geminiModels) {
+      geminiModels = [];
+      void Promise.resolve()
+        .then(() => runProcess(findGemini(settings().geminiPath), ["models"], { cwd: homedir(), timeoutMs: 60_000 }))
+        .then((listed) => {
+          geminiModels = listed.stdout.split("\n").map((m) => m.trim()).filter((m) => m && !m.startsWith("|") && !m.startsWith("Available") && !m.startsWith("Description") && !m.startsWith("Context")).map((m) => m.split(/\s+/)[0]).filter((m) => m && m !== "auto").map((m) => `gemini:${m}`);
+          context.refresh();
+        })
+        .catch(() => {});
+    }
+    if (!groqModels) {
+      groqModels = [];
+      void Promise.resolve()
+        .then(() => runProcess(findGroq(settings().groqPath), ["--help"], { cwd: homedir(), timeoutMs: 30_000 }))
+        .then(() => {
+          // Groq Code CLI doesn't have a models list command, so offer common free models
+          groqModels = ["groq:deepseek-r1-distill-llama-70b", "groq:llama-3.3-70b-versatile", "groq:llama-3.1-8b-instant", "groq:gemma2-9b-it"].map((m) => m);
+          context.refresh();
+        })
+        .catch(() => {});
+    }
+    if (!openrouterModels) {
+      openrouterModels = [];
+      void Promise.resolve()
+        .then(() => runProcess(findOpenRouter(settings().openrouterPath), ["models", "list", "--json"], { cwd: homedir(), timeoutMs: 60_000 }))
+        .then((listed) => {
+          try {
+            const parsed = JSON.parse(listed.stdout);
+            const models = Array.isArray(parsed) ? parsed : parsed.data ?? [];
+            openrouterModels = models.slice(0, 20).map((m: any) => `openrouter:${m.id ?? m.name ?? m}`).filter(Boolean);
+          } catch {
+            openrouterModels = [];
+          }
+          context.refresh();
+        })
+        .catch(() => {});
+    }
+    return words(...new Set(["claude:opus", "claude:sonnet", "claude:haiku", "claude:fable", ...settings().workers, ...openModels, ...geminiModels, ...groqModels, ...openrouterModels]));
   };
   const skill = (): Choice[] => (skills ??= allSkills(repo, settings().skills.dirs)).map((s) => ({ text: s.name, hint: clean(s.description) }));
 
@@ -176,13 +224,14 @@ function builtIn(context: Context): Command[] {
     { name: "report", hint: "the last run's report", minor: true },
     { name: "usage", hint: "tokens, cost and savings across all runs" },
     { name: "model", hint: "who does what, and changing it", args: model },
+    { name: "profile", hint: "switch every role's model at once", minor: true, args: (before) => ({ choices: before.length ? [] : Object.entries(profiles()).map(([text, p]) => ({ text, hint: clean(String(p.about ?? "")) })) }) },
     { name: "models", hint: "models OpenCode can use", minor: true },
     { name: "effort", hint: "how hard each role thinks", args: effort },
     { name: "test", hint: "how to check the work", minor: true, wholeLine: true, args: () => ({ choices: words(...detected(repo).test), usage: "<command>" }) },
     { name: "notest", hint: "skip tests", minor: true },
     { name: "setup", hint: "run once per copy, such as npm ci", minor: true, wholeLine: true, args: () => ({ choices: words(...detected(repo).setup), usage: "<command>" }) },
     { name: "add-dir", hint: "share a folder outside this project", wholeLine: true, args: () => ({ choices: [], usage: "<folder>" }) },
-    { name: "shell", hint: "whether the team may run commands", wholeLine: true, args: () => ({ choices: words("ask", "allow", "deny"), usage: "<ask|allow|deny>" }) },
+    { name: "shell", hint: "whether the team may run commands", wholeLine: true, args: () => ({ choices: words("ask", "allow", "dangerous", "deny"), usage: "<ask|allow|dangerous|deny>" }) },
     { name: "skill", hint: "choose which skills agents see", minor: true, needsArgs: true, args: skillArgs },
     {
       name: "mcp",

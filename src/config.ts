@@ -1,11 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { allSkills, within } from "./skills.ts";
 
 export type McpServer =
   | { command: string[]; env?: Record<string, string> }
-  | { url: string; headers?: Record<string, string> };
+  | { url: string; headers?: Record<string, string>; token?: string };
 
 export interface Limits {
   parallel: number;
@@ -60,8 +60,8 @@ export interface Config {
   test?: string;
   /** Command run once in each new worktree, such as "npm ci". */
   setup?: string;
-  /** Whether workers may run shell commands: "ask", "allow" or "deny". */
-  shell: "ask" | "allow" | "deny";
+  /** Whether workers may run shell commands: "deny", "ask", "allow" or "dangerous". */
+  shell: "ask" | "allow" | "deny" | "dangerous";
   limits: Limits;
   /** MCP servers workers may use. Nothing else is loaded. */
   mcp: Record<string, McpServer>;
@@ -70,6 +70,16 @@ export interface Config {
   /** Copy the providers from your own OpenCode config. */
   inheritProviders: boolean;
   opencodePath?: string;
+  antigravityPath?: string;
+  geminiPath?: string;
+  groqPath?: string;
+  openrouterPath?: string;
+  /** When true, only free-model providers may be used; non-free models fall back to freeFallback. */
+  freeOnly?: boolean;
+  /** Providers treated as free (matched against the model string after the adapter prefix). */
+  freeProviders?: string[];
+  /** Free model to fall back to when a non-free model is configured and freeOnly is on. */
+  freeFallback?: string;
 }
 
 export const DEFAULTS: Config = {
@@ -80,7 +90,7 @@ export const DEFAULTS: Config = {
   fallback: "claude:haiku",
   limits: {
     parallel: 3,
-    tasks: 10,
+    tasks: 4,
     minutes: 60,
     attempts: 2,
     messages: 3,
@@ -98,6 +108,9 @@ export const DEFAULTS: Config = {
   effort: {},
   inheritProviders: true,
   shell: "deny",
+  freeOnly: false,
+  freeProviders: ["openrouter", "groq", "ollama", "gemini", "mistral", "cerebras"],
+  freeFallback: "opencode:openrouter/google/gemma-4-31b-it:free",
 };
 
 export const home = (): string => process.env.KANMURU_HOME ?? join(homedir(), ".kanmuru");
@@ -172,7 +185,32 @@ export function loadConfig(repo: string): Config {
   project.limits = Object.fromEntries(
     Object.entries(yours.limits).map(([key, mine]) => [key, typeof limits[key] === "number" && (limits[key] as number) > 0 ? Math.min(mine, limits[key] as number) : mine]),
   );
-  return merge(yours, project);
+  const config = merge(yours, project);
+  validateConfig(config);
+  return resolveFreeModels(config);
+}
+
+/** A model that passed a real run here, from ~/.kanmuru/models.json. */
+export interface Tested {
+  model: string;
+  /** How long the test edit took. */
+  seconds: number;
+  /** It also returned a plan the runner could read. */
+  lead: boolean;
+}
+
+/** With none listed, any model may be picked. */
+export const testedModels = (): Tested[] => (readJson(join(home(), "models.json")).models ?? []) as Tested[];
+
+/** Your own sets of models, one file each. A project cannot bring any. */
+export function profiles(): Record<string, Record<string, unknown>> {
+  const dir = join(home(), "profiles");
+  if (!existsSync(dir)) return {};
+  return Object.fromEntries(
+    readdirSync(dir)
+      .filter((file) => /^[\w-]+\.json$/.test(file))
+      .map((file) => [file.slice(0, -5), readJson(join(dir, file))]),
+  );
 }
 
 export function editGlobalConfig(edit: (stored: Record<string, unknown>) => void): void {
@@ -180,6 +218,154 @@ export function editGlobalConfig(edit: (stored: Record<string, unknown>) => void
   edit(stored);
   mkdirSync(home(), { recursive: true });
   writeFileSync(globalConfigPath(), `${JSON.stringify(stored, null, 2)}\n`);
+}
+
+/** Secret patterns that should never be shown to the user. */
+const SECRET_PATTERNS = [
+  /sk-[A-Za-z0-9]{20,}/g,        // OpenAI-style keys
+  /sk-or-[A-Za-z0-9]{20,}/g,     // OpenRouter keys
+  /sk-ant-[A-Za-z0-9]{20,}/g,    // Anthropic keys
+  /sk-proj-[A-Za-z0-9]{20,}/g,   // Anthropic project keys
+  /pplx-[A-Za-z0-9]{20,}/g,      // Perplexity keys
+  /ghp_[A-Za-z0-9]{36,}/g,       // GitHub tokens
+  /gho_[A-Za-z0-9]{36,}/g,       // GitHub OAuth
+  /github_pat_[A-Za-z0-9_]{20,}/g, // GitHub fine-grained PATs
+  /xai-[A-Za-z0-9]{20,}/g,       // xAI keys
+  /access_token=([^\s&]+)/g,     // OAuth tokens in URLs
+  /"access_token"\s*:\s*"([^"]+)"/g, // OAuth tokens in JSON
+];
+
+/** Redact secrets from text before showing it to the user. */
+export function redact(text: string): string {
+  let out = text;
+  for (const pattern of SECRET_PATTERNS) {
+    out = out.replace(pattern, (match) => {
+      // Preserve the prefix (e.g. "sk-") but mask the rest
+      const prefix = match.slice(0, 5);
+      return prefix + "****REDACTED****";
+    });
+  }
+  return out;
+}
+
+/** Whether a model spec uses a free provider.
+ *  For opencode models, the model part is checked against the freeProviders list.
+ *  For other adapters (gemini, antigravity, etc.), the adapter name itself is checked. */
+export function isFreeModel(model: string, freeProviders: string[]): boolean {
+  const [adapter, modelPart] = splitSpec(model);
+  if (adapter === "opencode") {
+    return freeProviders.some((p) => modelPart.startsWith(p + "/") || modelPart.startsWith(p + ":"));
+  }
+  return freeProviders.includes(adapter);
+}
+
+/** Substitutes non-free models with freeFallback when freeOnly is on. Returns the resolved config. */
+export function resolveFreeModels(config: Config): Config {
+  if (!config.freeOnly) return config;
+  const resolved = { ...config };
+  const resolveModel = (model: string): string =>
+    isFreeModel(model, config.freeProviders ?? []) ? model : config.freeFallback ?? model;
+  resolved.planner = resolveModel(config.planner);
+  resolved.reviewer = resolveModel(config.reviewer);
+  resolved.escalation = resolveModel(config.escalation);
+  resolved.fallback = resolveModel(config.fallback);
+  resolved.workers = config.workers.map(resolveModel);
+  return resolved;
+}
+
+/** Throws if config contains invalid values that would fail at runtime. */
+export function validateConfig(config: Config): void {
+  const problems: string[] = [];
+
+  for (const [name, server] of Object.entries(config.mcp)) {
+    if ("url" in server) {
+      try {
+        new URL(server.url);
+      } catch {
+        problems.push(`MCP server "${name}" has an invalid URL: ${server.url}`);
+      }
+      if (server.token !== undefined && (typeof server.token !== "string" || server.token.length === 0)) {
+        problems.push(`MCP server "${name}" has an empty token`);
+      }
+      if (server.headers !== undefined && typeof server.headers !== "object") {
+        problems.push(`MCP server "${name}" headers must be an object`);
+      }
+    } else {
+      if (!Array.isArray(server.command) || server.command.length === 0) {
+        problems.push(`MCP server "${name}" command must be a non-empty array`);
+      }
+      if (server.env !== undefined && typeof server.env !== "object") {
+        problems.push(`MCP server "${name}" environment must be an object`);
+      }
+    }
+  }
+
+  for (const [key, value] of Object.entries(config.limits)) {
+    if (typeof value !== "number" || value <= 0) {
+      problems.push(`limits.${key} must be a positive number, got ${JSON.stringify(value)}`);
+    }
+  }
+
+  if (config.shell !== "ask" && config.shell !== "allow" && config.shell !== "deny" && config.shell !== "dangerous") {
+    problems.push(`shell must be "ask", "allow", "deny" or "dangerous", got ${JSON.stringify(config.shell)}`);
+  }
+
+  for (const model of [config.planner, config.reviewer, config.escalation, config.fallback, ...config.workers]) {
+    try {
+      splitSpec(model);
+    } catch {
+      problems.push(`invalid model spec: ${model}`);
+    }
+  }
+
+  if (config.freeOnly) {
+    const freeProviders = config.freeProviders ?? [];
+    for (const model of [config.planner, config.reviewer, config.escalation, config.fallback, ...config.workers]) {
+      if (!isFreeModel(model, freeProviders)) {
+        if (!config.freeFallback) {
+          problems.push(`freeOnly is on but "${model}" is not from a free provider and no freeFallback is set`);
+        }
+      }
+    }
+  }
+
+  if (problems.length > 0) {
+    throw new Error(`Invalid config:\n  ${problems.join("\n  ")}`);
+  }
+}
+
+/** Commands that change or destroy files: dangerous mode asks about these, allow mode runs them freely. */
+export function isDestructive(command: string): boolean {
+  const first = command.trim().split(/\s+/)[0].toLowerCase();
+  const destructive = new Set([
+    "rm", "rmdir", "del", "erase",
+    "mv", "move",
+    "cp", "copy",
+    "dd",
+    "mkfs", "format",
+    "chmod", "chown", "chgrp",
+    "git", "npm", "pip", "yarn", "cargo",
+    "sudo", "su",
+    "shutdown", "reboot", "halt",
+    "kill", "killall", "pkill", "taskkill",
+  ]);
+  if (!destructive.has(first)) return false;
+
+  // Git sub-commands that are safe reads.
+  if (first === "git") {
+    const rest = command.trim().split(/\s+/).slice(1);
+    const gitRead = new Set(["status", "log", "diff", "show", "branch", "remote", "config", "help", "version"]);
+    if (rest.length && gitRead.has(rest[0].toLowerCase())) return false;
+    return true;
+  }
+  // Package manager installs are safe enough; uninstalls are destructive.
+  if (first === "npm" || first === "yarn" || first === "cargo") {
+    const rest = command.trim().split(/\s+/).slice(1);
+    const safe = new Set(["install", "ci", "list", "outdated", "audit", "build", "run", "test", "version"]);
+    if (rest.length && safe.has(rest[0].toLowerCase())) return false;
+    return true;
+  }
+  return true;
 }
 
 /** "opencode:ollama/x:cloud" -> ["opencode", "ollama/x:cloud"] */

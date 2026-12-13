@@ -3,8 +3,14 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { claudeAdapter } from "./adapters/claude.ts";
+import { antigravityAdapter, findAntigravity } from "./adapters/antigravity.ts";
+import { geminiAdapter, findGemini } from "./adapters/gemini.ts";
+import { groqAdapter, findGroq } from "./adapters/groq.ts";
+import { openRouterAdapter, findOpenRouter, openRouterLogin } from "./adapters/openrouter.ts";
 import { findOpencode, opencodeAdapter, opencodeLogin } from "./adapters/opencode.ts";
-import { editGlobalConfig, globalConfigPath, loadConfig, projectSuggests, splitSpec, DEFAULTS, EFFORTS, EFFORT_ROLES, type Config, type EffortRole, type McpServer } from "./config.ts";
+import { antigravityLogin } from "./adapters/antigravity.ts";
+import { geminiLogin } from "./adapters/gemini.ts";
+import { editGlobalConfig, globalConfigPath, loadConfig, projectSuggests, redact, splitSpec, DEFAULTS, EFFORTS, EFFORT_ROLES, profiles, testedModels, type Config, type EffortRole, type McpServer } from "./config.ts";
 import { repoRoot, tryGit } from "./git.ts";
 import { killAll, runProcess } from "./proc.ts";
 import { report, status, usageReport } from "./report.ts";
@@ -31,15 +37,29 @@ const HELP = `kanmuru: Claude leads, smaller models do the work.
   kanmuru config                 show the settings in use
   kanmuru models [filter]        models OpenCode can use
   kanmuru model                          which model does what
+  kanmuru model list                     models that passed a test run
+  kanmuru profile [name]                 list your model profiles, or switch to one
   kanmuru model lead|reviewer|escalation|fallback <adapter:model>
   kanmuru model add <adapter:model>      add a worker
   kanmuru model remove <adapter:model>
   kanmuru effort <role|all> <low|medium|high|xhigh|max|default>   how hard it thinks
-  kanmuru shell <ask|allow|deny>          whether workers may run shell commands
+  kanmuru shell <ask|allow|dangerous|deny>          whether workers may run shell commands
   kanmuru mcp add <name> <url>           give the lead and workers an MCP server
   kanmuru mcp add <name> -- <command...>
   kanmuru mcp login <name>               sign OpenCode models in to it
   kanmuru mcp remove <name>
+  kanmuru antigravity                    show Antigravity settings
+  kanmuru antigravity login <name>       sign Antigravity models in to a server
+  kanmuru gemini                         show Gemini settings
+  kanmuru gemini login <name>            sign Gemini models in to Google
+  kanmuru groq                           show Groq settings
+  kanmuru groq login <name>              sign Groq models in (set GROQ_API_KEY)
+  kanmuru openrouter                     show OpenRouter settings
+  kanmuru openrouter login <name>        sign OpenRouter models in to OpenRouter
+  kanmuru free on                        only use free-model providers
+  kanmuru free off                       allow any model provider
+  kanmuru free fallback <adapter:model>  free model to fall back to
+  kanmuru free                           show free-model settings
   kanmuru skill list                     your skills, opened only when needed
   kanmuru skill hide <name>              never offer it (show <name> undoes it)
   kanmuru skill pin <name> [--for workers|lead|reviewer]   always include it
@@ -55,8 +75,12 @@ export function adapters(config: Config, id: string): Record<string, Adapter> {
   const made: Record<string, Adapter> = {};
   if (used.has("claude")) made.claude = claudeAdapter(config, runDir(id));
   if (used.has("opencode")) made.opencode = opencodeAdapter(config);
+  if (used.has("antigravity")) made.antigravity = antigravityAdapter(config);
+  if (used.has("gemini")) made.gemini = geminiAdapter(config);
+  if (used.has("groq")) made.groq = groqAdapter(config);
+  if (used.has("openrouter")) made.openrouter = openRouterAdapter(config);
   const unknown = [...used].filter((name) => !made[name]);
-  if (unknown.length) throw new Error(`No adapter for "${unknown.join(", ")}". Use claude or opencode.`);
+  if (unknown.length) throw new Error(`No adapter for "${unknown.join(", ")}". Use claude, opencode, antigravity, gemini, groq or openrouter.`);
   return made;
 }
 
@@ -97,10 +121,24 @@ function lastRun(repo: string): RunState {
 /** What you call each role, and its name in the config file. */
 const ROLES = { lead: "planner", reviewer: "reviewer", escalation: "escalation", fallback: "fallback" } as const;
 
-function checkSpec(spec: string): void {
+/** Claude models are trusted. Others must be on the tested list, if there is one. */
+function checkSpec(spec: string, lead = false): void {
   const [adapter] = splitSpec(spec);
-  if (adapter !== "claude" && adapter !== "opencode") throw new Error(`No adapter for "${adapter}". Use claude or opencode.`);
+  if (!adapter || !/^[a-z0-9-]+$/i.test(adapter)) throw new Error(`Invalid model spec "${spec}". Use "<adapter>:<model>", e.g. "claude:sonnet".`);
+  const tested = testedModels();
+  if (adapter === "claude" || !tested.length) return;
+  const found = tested.find((t) => t.model === spec.split("#")[0]);
+  if (!found) throw new Error(`"${spec}" has not passed a test run. See: kanmuru model list`);
+  if (lead && !found.lead) throw new Error(`"${spec}" passed as a worker, but not as lead. See: kanmuru model list`);
 }
+
+const testedList = () =>
+  [
+    "Tested in Kanmuru (any claude: model also works):",
+    ...testedModels().map((t) => `  ${t.model.padEnd(66)}${String(t.seconds).padStart(5)}s  ${t.lead ? "lead or worker" : "worker"}`),
+  ].join("\n");
+
+const PROFILE_KEYS = ["planner", "reviewer", "escalation", "fallback", "workers", "effort"];
 
 const roleList = (config: Config) => {
   const row = (role: EffortRole, models: string, about = "") => {
@@ -216,24 +254,98 @@ export async function main(argv: string[], out: Say = (line) => console.log(line
     }
     case "config":
       say(`File: ${globalConfigPath()}`);
-      return say(JSON.stringify(loadConfig(path), null, 2));
+      return say(redact(JSON.stringify(loadConfig(path), null, 2)));
     case "models": {
+      if (testedModels().length && !a) return say(testedList());
       const listed = await runProcess(findOpencode(loadConfig(path).opencodePath), ["models"], { cwd: homedir(), timeoutMs: 60_000 });
       return say(listed.stdout.split("\n").filter((m) => !a || m.includes(a)).map((m) => (m ? `opencode:${m}` : m)).join("\n"));
     }
-    case "model": {
-      if (!a) return say(roleList(loadConfig(path)));
+    case "model":
+    case "models": {
+      const config = loadConfig(path);
+      if (!a) return say(roleList(config));
+      if (a === "list") {
+        if (testedModels().length) return say(testedList());
+        const rows: string[] = [];
+        // Show currently configured models first
+        const configured: string[] = [];
+        if (config.planner) configured.push(`lead: ${config.planner}`);
+        if (config.reviewer) configured.push(`review: ${config.reviewer}`);
+        if (config.escalation) configured.push(`escalation: ${config.escalation}`);
+        if (config.fallback) configured.push(`fallback: ${config.fallback}`);
+        if (config.workers.length) configured.push(`workers: ${config.workers.join(", ")}`);
+        if (configured.length) rows.push(`  ${"configured".padEnd(12)} ${configured.join("; ")}`);
+        // Query each installed CLI for its models
+        for (const [cmd, args] of [
+          ["claude", ["models"]],
+          ["opencode", ["models"]],
+          ["antigravity", ["models"]],
+          ["gemini", ["models"]],
+          ["groq", []],
+          ["openrouter", ["models", "list", "--json"]],
+        ]) {
+          try {
+            let program: string;
+            if (cmd === "claude") program = "claude";
+            else if (cmd === "opencode") program = findOpencode(config.opencodePath);
+            else if (cmd === "antigravity") program = findAntigravity(config.antigravityPath);
+            else if (cmd === "gemini") program = findGemini(config.geminiPath);
+            else if (cmd === "groq") program = findGroq(config.groqPath);
+            else program = findOpenRouter(config.openrouterPath);
+            
+            // Groq Code CLI doesn't have a models subcommand
+            if (cmd === "groq") {
+              rows.push(`  ${cmd.padEnd(12)} installed (models set via -m flag)`);
+              continue;
+            }
+            
+            const listed = await runProcess(program, args, { cwd: homedir(), timeoutMs: 30_000 });
+            let models: string[];
+            if (cmd === "openrouter") {
+              const parsed = JSON.parse(listed.stdout);
+              const arr = Array.isArray(parsed) ? parsed : parsed.data ?? [];
+              models = arr.slice(0, 10).map((m: any) => m.id ?? m.name ?? String(m));
+            } else {
+              models = listed.stdout.split("\n").map((m) => m.trim()).filter(Boolean);
+            }
+            rows.push(`  ${cmd.padEnd(12)} ${models.join(", ")}`);
+          } catch {
+            rows.push(`  ${cmd.padEnd(12)} not installed`);
+          }
+        }
+        return say(`Available models per adapter:\n${rows.join("\n")}`);
+      }
       const role = Object.hasOwn(ROLES, a) ? ROLES[a as keyof typeof ROLES] : undefined;
       if (!b || (!role && a !== "add" && a !== "remove")) {
         throw new Error("Use: kanmuru model lead|reviewer|escalation|fallback|add|remove <adapter:model>");
       }
       // Removing is allowed for any name, so a bad entry can always be taken out.
-      if (a !== "remove") checkSpec(b);
+      if (a !== "remove") checkSpec(b, a === "lead");
       if (role) editGlobalConfig((stored) => (stored[role] = b));
       else editWorkers(a, b);
       const now = loadConfig(path);
       if (role && now[role] !== b) say("This project's kanmuru.config.json sets that role, so it still wins here.");
       return say(roleList(now));
+    }
+    case "profile": {
+      const all = profiles();
+      if (!a) {
+        const rows = Object.entries(all).map(([name, p]) => `${name.padEnd(12)}${p.about ?? ""}`);
+        return say(rows.length ? rows.join("\n") : "No profiles yet. Add one as ~/.kanmuru/profiles/<name>.json");
+      }
+      if (!Object.hasOwn(all, a)) throw new Error(`No profile "${a}". Yours: ${Object.keys(all).join(", ") || "none"}`);
+      const profile = all[a];
+      if (typeof profile.planner === "string") checkSpec(profile.planner, true);
+      for (const spec of [profile.reviewer, profile.escalation, profile.fallback, profile.workers].flat()) {
+        if (typeof spec === "string") checkSpec(spec);
+      }
+      editGlobalConfig((stored) => {
+        for (const key of PROFILE_KEYS) if (profile[key] !== undefined) stored[key] = profile[key];
+        // A profile names its own models, so nothing is swapped behind it.
+        stored.freeOnly = false;
+      });
+      say(`Profile: ${a}`);
+      return say(roleList(loadConfig(path)));
     }
     case "effort": {
       if (!a) return say(roleList(loadConfig(path)));
@@ -255,11 +367,11 @@ export async function main(argv: string[], out: Say = (line) => console.log(line
       return say(roleList(now));
     }
     case "shell": {
-      if (!a || !["ask", "allow", "deny"].includes(a)) {
-        throw new Error('Use: kanmuru shell <ask|allow|deny>');
+      if (!a || !["ask", "allow", "dangerous", "deny"].includes(a)) {
+        throw new Error('Use: kanmuru shell <ask|allow|dangerous|deny>');
       }
       editGlobalConfig((stored) => (stored.shell = a));
-      return say(`Workers may ${a === "ask" ? "ask before running" : a === "allow" ? "run without asking" : "not run"} shell commands.`);
+      return say(`Workers may ${a === "ask" ? "ask before running" : a === "allow" ? "run without asking" : a === "dangerous" ? "run freely, ask only on destructive commands" : "not run"} shell commands.`);
     }
     case "init": {
       const made = initProject(await project(path));
@@ -311,6 +423,74 @@ export async function main(argv: string[], out: Say = (line) => console.log(line
         return say(`Removed "${b}".`);
       }
       throw new Error("Use: kanmuru mcp add <name> <url>, or kanmuru mcp add <name> -- <command...>");
+    }
+    case "free": {
+      const config = loadConfig(path);
+      if (a === "on") {
+        editGlobalConfig((stored) => {
+          stored.freeOnly = true;
+          if (!stored.freeFallback) stored.freeFallback = DEFAULTS.freeFallback;
+        });
+        return say(`Free models only: ON. Fallback: ${DEFAULTS.freeFallback}`);
+      }
+      if (a === "off") {
+        editGlobalConfig((stored) => {
+          stored.freeOnly = false;
+        });
+        return say("Free models only: OFF. Any provider may be used.");
+      }
+      if (a === "fallback" && b) {
+        const [adapter] = splitSpec(b);
+        if (adapter !== "claude" && adapter !== "opencode" && adapter !== "antigravity" && adapter !== "gemini") throw new Error(`No adapter for "${adapter}". Use claude, opencode, antigravity or gemini.`);
+        editGlobalConfig((stored) => {
+          stored.freeFallback = b;
+        });
+        return say(`Free fallback set to: ${b}`);
+      }
+      if (a === "fallback" && !b) {
+        throw new Error("Say which model: kanmuru free fallback <adapter:model>");
+      }
+      // No args: show status
+      const on = config.freeOnly === true;
+      say(`Free models only: ${on ? "ON" : "OFF"}`);
+      say(`Fallback: ${config.freeFallback ?? "none set"}`);
+      return;
+    }
+    case "antigravity": {
+      if (a === "login" && b) {
+        const config = loadConfig(path);
+        if (!(await antigravityLogin(config, b, say))) throw new Error(`The sign-in did not finish. Try again.`);
+        return say(`Signed in. OpenCode models can use Antigravity servers now.`);
+      }
+      // No args: show status
+      say(`Antigravity path: ${config.antigravityPath ?? "agy"}`);
+      return;
+    }
+    case "gemini": {
+      if (a === "login" && b) {
+        const config = loadConfig(path);
+        if (!(await geminiLogin(config, b, say))) throw new Error(`The sign-in did not finish. Try again.`);
+        return say(`Signed in. Gemini models can use servers now.`);
+      }
+      // No args: show status
+      say(`Gemini path: ${config.geminiPath ?? "gemini"}`);
+      return;
+    }
+    case "groq": {
+      if (a === "login" && b) {
+        return say(`Groq uses API keys - set GROQ_API_KEY env var or run: groq login`);
+      }
+      say(`Groq path: ${config.groqPath ?? "groq"}`);
+      return;
+    }
+    case "openrouter": {
+      if (a === "login" && b) {
+        const config = loadConfig(path);
+        if (!(await openRouterLogin(config, b, say))) throw new Error(`The sign-in did not finish. Try again.`);
+        return say(`Signed in. OpenRouter models can use servers now.`);
+      }
+      say(`OpenRouter path: ${config.openrouterPath ?? "openrouter"}`);
+      return;
     }
     default:
       throw new Error(`Unknown command "${command}".\n\n${HELP}`);

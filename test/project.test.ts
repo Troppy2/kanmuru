@@ -17,8 +17,8 @@ const folder = () => mkdtempSync(join(tmpdir(), "kanmuru-folder-repo-"));
 test("init makes the folder once and never overwrites", () => {
   const repo = folder();
   assert.ok(initProject(repo).includes(".kanmuru/KANMURU.md"));
-  // The starters are all comments, so they cost a model nothing.
-  assert.equal(notes(repo, "workers"), "");
+  // The starter KANMURU.md has real instructions, so notes picks them up.
+  assert.match(notes(repo, "workers"), /Kanmuru instructions/);
   writeFileSync(join(repo, ".kanmuru", "KANMURU.md"), "Use tabs.");
   assert.deepEqual(initProject(repo), []);
   assert.equal(readFileSync(join(repo, ".kanmuru", "KANMURU.md"), "utf8"), "Use tabs.");

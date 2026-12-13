@@ -65,12 +65,22 @@ export function runProcess(command: string, args: string[], options: ProcOptions
   return new Promise((resolve) => {
     if (options.signal?.aborted) return resolve({ code: null, stdout: "", stderr: "", timedOut: false, aborted: true });
     let program = command;
+    let processArgs = args;
     if (process.platform === "win32" && !options.shell && !/[\\/]/.test(command)) {
       const found = onPath(command);
       if (!found) return resolve({ code: null, stdout: "", stderr: `${command} was not found on PATH`, timedOut: false });
       program = found;
     }
-    const child = spawn(program, args, {
+    // On Windows, .ps1 scripts need to be run via powershell, .cmd via cmd
+    if (process.platform === "win32" && program.endsWith(".ps1")) {
+      processArgs = ["-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", program, ...args];
+      program = "powershell";
+    }
+    if (process.platform === "win32" && program.endsWith(".cmd")) {
+      processArgs = ["/c", program, ...args];
+      program = "cmd";
+    }
+    const child = spawn(program, processArgs, {
       cwd: options.cwd,
       // Some tools (OpenCode) take their folder from PWD, not the real one.
       env: { ...(options.env ?? process.env), PWD: options.cwd },

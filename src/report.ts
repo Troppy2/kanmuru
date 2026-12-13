@@ -15,15 +15,21 @@ const dollars = (n: number) => `${n < 0 ? "-" : ""}$${Math.abs(n).toFixed(3)}`;
 
 /**
  * Work that other models finished, so Claude did not have to. Attempts that led
- * nowhere saved nothing. Planning and review are not taken off.
+ * nowhere saved nothing. Planning and review are subtracted, so the number is
+ * honest: net savings after the lead's planning and the reviews are paid for.
  */
 export function saved(state: RunState): { calls: Call[]; usd: number } {
-  const calls = state.calls.filter(
+  const workCalls = state.calls.filter(
     (c) => c.role === "work" && !c.model.startsWith("claude:") && state.tasks.some((t) => t.id === c.task && t.status === "done" && t.model === c.model),
   );
-  const u = sum(calls);
+  const u = sum(workCalls);
   const asSonnet = (u.input * SONNET.input + u.cacheWrite * SONNET.cacheWrite + u.cacheRead * SONNET.cacheRead + u.output * SONNET.output) / 1e6;
-  return { calls, usd: asSonnet - u.costUsd };
+
+  // What Claude itself cost: lead planning + reviews (not the workers).
+  const claudeCalls = state.calls.filter((c) => c.role === "plan" || c.role === "review");
+  const claudeCost = sum(claudeCalls).costUsd;
+
+  return { calls: workCalls, usd: asSonnet - u.costUsd - claudeCost };
 }
 
 const savedAcross = (states: RunState[]) => {

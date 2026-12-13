@@ -97,7 +97,7 @@ test("a question is answered by the lead, with no workers", async () => {
   await execute(state, { config: config(), adapters: { fake: adapter } });
   assert.equal(state.answer, "The pad crash is the urgent one.");
   assert.equal(state.status, "finished");
-  assert.deepEqual(requests.map((r) => r.role), ["plan"]);
+  assert.deepEqual(requests.map((r) => r.role), ["plan", "plan"]);
 });
 
 test("plans, works, reviews and merges onto its own branch", async () => {
@@ -324,7 +324,7 @@ test("skills are listed by one line, copied for reading, and never committed", a
     config({ skills: onlyProjectSkills }),
     projectWithSkill(),
   );
-  const prompt = (role: string) => requests.find((r) => r.role === role)!.prompt;
+  const prompt = (role: string) => requests.filter((r) => r.role === role).pop()!.prompt;
   assert.deepEqual(statuses(state), ["done"]);
   assert.match(opened, /Always use tabs/);
   assert.match(prompt("plan"), /- house: Indentation rules for this house\./);
@@ -346,7 +346,7 @@ test("a pinned skill is pasted into that role's prompt only", async () => {
     config({ skills: { onDemand: false, workers: ["house"] } }),
     projectWithSkill(),
   );
-  const prompt = (role: string) => requests.find((r) => r.role === role)!.prompt;
+  const prompt = (role: string) => requests.filter((r) => r.role === role).pop()!.prompt;
   assert.match(prompt("work"), /## house\nAlways use tabs\./);
   assert.doesNotMatch(prompt("work"), /\.kanmuru-skills/);
   assert.doesNotMatch(prompt("plan"), /Always use tabs/);
@@ -401,7 +401,7 @@ test("each role is asked for its own effort", async () => {
   const cfg = { ...config(), effort: { lead: "high", workers: "low", reviewer: "medium", escalation: "max" } };
   await execute(await createRun(repo, "goal"), { config: cfg, adapters: { fake: adapter } });
   const asked = requests.map((r) => `${r.role} ${r.model} ${r.effort}`);
-  assert.deepEqual(asked, ["plan boss high", "work small low", "work small low", "work big max", "review review medium"]);
+  assert.deepEqual(asked, ["plan fake:small high", "plan boss high", "work small low", "work small low", "work big max", "review review medium"]);
 });
 
 function projectWithoutGit(): string {

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { attributionIn, cleanTitle } from "./attribution.ts";
-import { splitSpec, type Config } from "./config.ts";
+import { splitSpec, isDestructive, type Config } from "./config.ts";
 import type { Feed } from "./feed.ts";
 import * as git from "./git.ts";
 import { runProcess } from "./proc.ts";
@@ -123,7 +123,7 @@ class Run {
 
   /** From here, commands need your OK. */
   guard(): void {
-    if (this.config.shell === "allow") this.config = { ...this.config, shell: "ask" };
+    if (this.config.shell === "allow" || this.config.shell === "dangerous") this.config = { ...this.config, shell: "ask" };
   }
 
   log(line: string): void {
@@ -175,7 +175,7 @@ class Run {
       const effort = this.effortFor(role, spec, task);
       const { callMinutes, idleMinutes } = this.config.limits;
       // A shell starts only in a copy: a worker's, or the lead's once there is one.
-      const shell = this.config.shell === "allow" && (role === "work" || (role === "plan" && cwd !== this.state.repo));
+      const shell = (this.config.shell === "allow" || this.config.shell === "dangerous") && (role === "work" || (role === "plan" && cwd !== this.state.repo));
       const mcp = !this.state.guarded && (role === "work" || role === "plan");
       result = await adapter.run({ role, prompt, cwd, shell, mcp, model, sessionId, effort, timeoutMs: callMinutes * 60_000, idleMs: idleMinutes * 60_000, signal: abort.signal, onEvent: seat?.event });
     } catch (error) {
@@ -210,9 +210,77 @@ class Run {
     return effort.workers;
   }
 
+  /** One cheap classifier call: does this goal need a full team run, or can one worker handle it? */
+  async isSmallGoal(): Promise<boolean> {
+    const classifier = [...this.config.workers, this.config.fallback][0];
+    const [name] = splitSpec(classifier);
+    const adapter = this.deps.adapters[name];
+    const prompt = `You are a classifier. Say exactly ONE word: SMALL or BIG.
+
+Decide whether this goal needs a whole team (lead splits it into tasks, workers do each, a reviewer checks each) or whether one worker could do it alone in a single edit.
+
+- SMALL: one file changed, or one simple function added/fixed, no new dependencies, tests obvious.
+- BIG: multiple files, new architecture, unclear scope, or anything you would split up.
+
+Goal: ${this.state.goal}
+
+Reply with exactly: SMALL or BIG. Nothing else.`;
+    const result = await adapter.run({
+      role: "plan",
+      prompt,
+      cwd: this.state.repo,
+      model: classifier,
+      shell: false,
+      mcp: false,
+      effort: this.effortFor("plan", classifier),
+      timeoutMs: this.config.limits.callMinutes * 60_000,
+      idleMs: this.config.limits.idleMinutes * 60_000,
+      signal: this.deps.signal,
+    });
+    return result.ok && /^SMALL\b/i.test(result.text.trim());
+  }
+
+  /** Small goal: one task, one worker, no planning phase. Skips the lead's
+   *  task-splitting call and runs a single worker straight through test,
+   *  review and merge. */
+  async directRun(): Promise<void> {
+    const task: Task = {
+      id: 1,
+      title: this.state.goal.slice(0, 60),
+      instructions: this.state.goal,
+      dependsOn: [],
+      skills: [],
+      status: "queued",
+      model: this.config.workers[0],
+      attempts: 0,
+      escalated: false,
+      sent: 0,
+      inbox: [],
+    };
+    this.state.tasks.push(task);
+    await this.runTask(task);
+  }
+
   async go(): Promise<void> {
     try {
       this.checkout = await this.snapshot();
+      // Direct path: small goals go straight to one worker, no planning phase.
+      // Shell sessions keep their own `ready` confirmation flow.
+      if (
+        !this.state.tasks.length &&
+        !this.state.loop &&
+        !this.state.kind &&
+        !this.state.answer &&
+        !this.deps.ready &&
+        this.state.isGit !== false
+      ) {
+        const small = await this.isSmallGoal();
+        if (small) {
+          await this.directRun();
+          await this.deliver();
+          return;
+        }
+      }
       await this.plan();
       if (this.state.tasks.length) await this.prepare();
       if (await this.confirmed()) {
@@ -301,7 +369,7 @@ class Run {
 
   /** The lead may look around its copy with a shell. What it leaves there is dropped. */
   async leadTurn(prompt: string, dir: string, sessionId?: string): Promise<AgentResult> {
-    const tidy = this.config.shell === "allow" && dir !== this.state.repo;
+    const tidy = (this.config.shell === "allow" || this.config.shell === "dangerous") && dir !== this.state.repo;
     const head = tidy ? await git.head(dir) : "";
     const extra = async () => (await git.git(dir, "ls-files", "-z", "--others", "--exclude-standard")).split("\0").filter(Boolean);
     const before = new Set(tidy ? await extra() : []);
@@ -369,7 +437,7 @@ class Run {
     this.log(`planning with ${planner}`);
     let shared: string[] = [];
     // With a shell, or folders to share, the lead works in the copy from the start.
-    if (this.config.shell === "allow" || this.state.refs?.length) {
+    if ((this.config.shell === "allow" || this.config.shell === "dangerous") || this.state.refs?.length) {
       try {
         await this.prepare();
         shared = this.share(this.planDir());
@@ -378,7 +446,7 @@ class Run {
         this.log("this folder is too big to copy, so the lead can read it but not run commands");
       }
     }
-    const commands = this.config.shell === "allow" && this.planDir() !== this.state.repo;
+    const commands = (this.config.shell === "allow" || this.config.shell === "dangerous") && this.planDir() !== this.state.repo;
     if (existsSync(integrationDir(this.state.id))) installSkills(this.skills, integrationDir(this.state.id));
     let prompt = prompts.planPrompt(this.state.goal, limits.tasks, test, skillList(this.skills), facts, shared, commands) + (this.state.kind === "debug" ? prompts.DEBUG_PLAN : "") + this.pinned("lead");
     if (!this.state.guarded) prompt += prompts.mcpLine(Object.keys(this.config.mcp));
@@ -443,7 +511,7 @@ class Run {
     const stop = this.limitReached();
     if (stop) return this.halt(stop);
     this.log(`loop round ${loop.round}: checking whether the goal is met`);
-    const result = await this.lead(prompts.loopPrompt(state.goal, state.tasks, this.config.limits.tasks, this.config.test, this.config.shell === "allow") + this.pinned("lead"));
+    const result = await this.lead(prompts.loopPrompt(state.goal, state.tasks, this.config.limits.tasks, this.config.test, this.config.shell === "allow" || this.config.shell === "dangerous") + this.pinned("lead"));
     if (!result.ok) return this.halt(`checking the goal failed: ${result.error}`);
     const met = /(?:^|\n)[ \t*]*DONE:\**[ \t]*([\s\S]*)/.exec(result.text);
     if (met && !result.text.includes('"instructions"')) {
@@ -666,9 +734,17 @@ class Run {
           prompt = prompts.followUp(`${why} Your SHELL: requests were not run. Continue without them.`, this.drain(task));
           continue;
         }
-        if (config.shell === "ask") {
-          task.shellPending = [...reply.shell];
-          return this.ask(task, `The worker wants to run:\n${reply.shell.join("\n")}\nAnswer "allow" to run exactly these, or anything else to decline.`);
+        if (config.shell === "ask" || config.shell === "dangerous") {
+          // Dangerous mode: run non-destructive commands freely, ask only about destructive ones.
+          const destructive = reply.shell.filter((c) => config.shell === "dangerous" ? isDestructive(c) : true);
+          const free = config.shell === "dangerous" ? reply.shell.filter((c) => !isDestructive(c)) : [];
+          if (free.length) {
+            prompt = prompts.followUp(await this.commands(free, dir), this.drain(task));
+            if (!destructive.length) continue;
+          }
+          task.shellPending = [...destructive];
+          const plural = destructive.length === 1 ? "" : "s";
+          return this.ask(task, `The worker wants to run${plural}:\n${destructive.join("\n")}\nAnswer "allow" to run exactly these${plural}, or anything else to decline.`);
         }
         prompt = prompts.followUp(await this.commands(reply.shell, dir), this.drain(task));
         continue;
