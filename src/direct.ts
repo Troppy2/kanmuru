@@ -1,4 +1,4 @@
-/** A read-only call outside a run: the spec interview and your sub-agents. */
+/** A call outside a run: solo mode, the spec interview and your sub-agents. Only solo writes. */
 import { lstatSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { splitSpec, type Config } from "./config.ts";
@@ -60,8 +60,8 @@ async function once(d: Direct, spec: string, sessionId: string | undefined): Pro
     const adapter = d.adapters[name];
     if (!adapter) throw new Error(`There is no "${name}" adapter.`);
     const { callMinutes, idleMinutes } = d.config.limits;
-    const effort = d.config.effort[d.role === "plan" ? "lead" : d.role === "review" ? "reviewer" : "workers"];
-    result = await adapter.run({ role: d.role, prompt: d.prompt, cwd: d.copy ?? d.repo, shell: Boolean(d.copy) && d.role === "plan", mcp: d.role === "plan", model, sessionId, effort, timeoutMs: callMinutes * 60_000, idleMs: idleMinutes * 60_000, signal: abort.signal, onEvent: seat.event });
+    const effort = d.config.effort[d.role === "plan" || d.role === "work" ? "lead" : d.role === "review" ? "reviewer" : "workers"];
+    result = await adapter.run({ role: d.role, prompt: d.prompt, cwd: d.copy ?? d.repo, shell: Boolean(d.copy) && d.role === "plan", mcp: d.role === "plan" || d.role === "work", model, sessionId, effort, timeoutMs: callMinutes * 60_000, idleMs: idleMinutes * 60_000, signal: abort.signal, onEvent: seat.event });
   } catch (error) {
     result = { ok: false, text: "", usage: noUsage(), error: (error as Error).message };
   }
@@ -103,6 +103,6 @@ export async function uncommitted(repo: string): Promise<string | undefined> {
 export async function direct(d: Direct): Promise<AgentResult> {
   const first = await once(d, d.model, d.sessionId);
   const spare = d.config.fallback;
-  if (!first.hung || d.role === "side" || d.model === spare || d.signal.aborted) return { ...first, ran: d.model };
+  if (!first.hung || d.role === "side" || d.role === "work" || d.model === spare || d.signal.aborted) return { ...first, ran: d.model };
   return { ...(await once(d, spare, undefined)), ran: spare };
 }

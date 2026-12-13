@@ -70,6 +70,8 @@ export interface Config {
   /** Copy the providers from your own OpenCode config. */
   inheritProviders: boolean;
   opencodePath?: string;
+  /** The mode a session starts in. */
+  mode?: string;
   antigravityPath?: string;
   geminiPath?: string;
   groqPath?: string;
@@ -141,7 +143,7 @@ export function merge(base: Config, over: Record<string, unknown>): Config {
  * Settings that name programs, commands, servers or folders. A cloned project must
  * not be able to choose those.
  */
-const YOURS_ONLY = ["test", "setup", "opencodePath", "antigravityPath", "geminiPath", "groqPath", "openrouterPath", "mcp", "providers", "inheritProviders", "shell", "freeOnly", "freeProviders", "freeFallback"];
+const YOURS_ONLY = ["mode", "test", "setup", "opencodePath", "antigravityPath", "geminiPath", "groqPath", "openrouterPath", "mcp", "providers", "inheritProviders", "shell", "freeOnly", "freeProviders", "freeFallback"];
 
 function projectFile(repo: string): Record<string, unknown> {
   const folder = join(repo, ".kanmuru", "settings.json");

@@ -5,13 +5,13 @@ import { customCommands, expand, FOLDER, notes } from "./project.ts";
 import { within } from "./skills.ts";
 /** The interactive session: type a goal, watch the work, steer with "/". */
 import { adapters as realAdapters, main } from "./cli.ts";
-import { loadConfig, projectSuggests, type Config } from "./config.ts";
+import { isReadOnly, loadConfig, projectSuggests, type Config } from "./config.ts";
 import { direct, lookCopy, uncommitted } from "./direct.ts";
 import { Feed, type Seat } from "./feed.ts";
-import { git, tryGit } from "./git.ts";
+import { git, noPushEnv, tryGit } from "./git.ts";
 import { interview, saveSpec, type Question } from "./interview.ts";
-import { killAll } from "./proc.ts";
-import { askPrompt, clampWords, mcpLine, selfReviewPrompt } from "./prompts.ts";
+import { killAll, runProcess } from "./proc.ts";
+import { askPrompt, clampWords, mcpLine, parseReply, selfReviewPrompt, soloPrompt } from "./prompts.ts";
 import { copyRef, describeRef, grantReads, parseReads, refuse } from "./refs.ts";
 import { createRun, execute, gitHome } from "./runner.ts";
 import { latestRun, newRunId, saveState, writeAnswer } from "./store.ts";
@@ -32,6 +32,7 @@ export interface ShellOptions {
 }
 
 const ASKS: Record<Mode, string> = {
+  solo: "what should I change?",
   build: "what are we zooming on?",
   plan: "what should we spec out?",
   ask: "what do you want to know?",
@@ -41,6 +42,7 @@ const ASKS: Record<Mode, string> = {
   loop: "what should we keep at until it's done?",
 };
 const ABOUT: Record<Mode, string> = {
+  solo: "solo: one model edits this folder, and asks before running commands",
   build: "build: the team gets to work",
   plan: "plan: the boss asks questions, then writes a spec",
   ask: "ask: answers, your files stay as they are",
@@ -50,10 +52,12 @@ const ABOUT: Record<Mode, string> = {
   loop: "loop: rounds of work until the boss says the goal is met",
 };
 
-const KEYS = "Change a model: /model lead claude:sonnet (or reviewer, escalation, fallback, add, remove).\nThink harder or faster: /effort lead high (or workers, reviewer, all).\nModes: Shift+Tab steps through build, plan, ask, debug, review, race and loop.\nType a goal and press Enter.\nTab or Right takes the grey suggestion. Up and Down pick from the list, or recall what you typed. Esc stops a run.";
+const KEYS = "Change a model: /model lead claude:sonnet (or reviewer, escalation, fallback, add, remove).\nThink harder or faster: /effort lead high (or workers, reviewer, all).\nModes: Shift+Tab steps through solo, build, plan, ask, debug, review, race and loop.\nType a goal and press Enter.\nTab or Right takes the grey suggestion. Up and Down pick from the list, or recall what you typed. Esc stops a run.";
 
 const YES = "Yes, share it";
 const NO_TESTS = "No tests";
+const RUN = "Yes, run";
+const RUN_ALL = "Yes, and do not ask again for this request";
 
 /** "a \"b c\"" -> ["a", "b c"] */
 export const splitArgs = (line: string): string[] =>
@@ -73,7 +77,7 @@ export async function shell(options: ShellOptions): Promise<void> {
   let test = settings.test;
   let setup = settings.setup;
   let testDecided = Boolean(test);
-  let mode: Mode = "build";
+  let mode: Mode = MODES.find((m) => m === config().mode) ?? "build";
   /** A run, or the spec interview. Only one at a time. */
   let running: { state?: RunState; stop?: string; since: number; abort: AbortController; calls?: Call[] } | undefined;
   let work: Promise<void> = Promise.resolve();
@@ -388,6 +392,57 @@ export async function shell(options: ShellOptions): Promise<void> {
     });
   }
 
+  /** Solo mode: one model works in your own folder, and asks before it changes anything by command. */
+  function solo(goal: string): void {
+    aside("Stopped. What was already changed stays changed.", async (run, used) => {
+      const id = `solo-${newRunId()}`;
+      const adapters = makeAdapters(used, id);
+      const before = earlier();
+      const first = soloPrompt(goal, `${notes(repo, "lead")}${before ? `\n\n${before}` : ""}`, used.shell);
+      let prompt = first;
+      let sessionId: string | undefined;
+      let trusted = used.shell === "allow";
+      for (let round = 0; ; round++) {
+        const result = await direct({ config: used, adapters, repo, id, role: "work", model: used.planner, prompt, sessionId, key: "solo", title: goal, feed, signal: run.abort.signal, onCall: (call) => run.calls.push(call) });
+        if (!result.ok) throw new Error(`That did not work: ${result.error}`);
+        if (result.note) say(result.note);
+        show(result.text);
+        const wanted = used.shell === "deny" ? [] : parseReply(result.text).shell;
+        if (!wanted.length) return remember(goal, result.text);
+        if (round >= used.limits.shellRounds) {
+          warn("It kept asking to run commands, so I stopped here.");
+          return remember(goal, result.text);
+        }
+        const unsure = trusted ? [] : wanted.filter((command) => !isReadOnly(command));
+        let allowed = true;
+        if (unsure.length) {
+          show(unsure.map((command) => `$ ${command}`).join("\n"));
+          const answer = await screen.ask({
+            header: "Permission",
+            question: unsure.length === 1 ? "Run this command?" : `Run these ${unsure.length} commands?`,
+            options: [
+              // First, so that Enter never runs a command you have not read.
+              { label: "No", description: "nothing runs" },
+              { label: RUN, description: "these only" },
+              { label: RUN_ALL, description: "until this request is done" },
+            ],
+          });
+          trusted ||= answer === RUN_ALL;
+          allowed = answer === RUN || answer === RUN_ALL;
+        }
+        const outputs: string[] = [];
+        for (const command of allowed ? wanted : []) {
+          if (run.abort.signal.aborted) return;
+          const done = await runProcess(command, [], { cwd: repo, shell: true, timeoutMs: used.limits.callMinutes * 60_000, signal: run.abort.signal, env: noPushEnv() });
+          outputs.push(`$ ${command}\n${done.stdout.slice(-4000)}${done.code === 0 ? "" : `\nexit ${done.code}: ${done.stderr.slice(-2000)}`}`);
+        }
+        const told = allowed ? `Shell output:\n${outputs.join("\n\n")}\nContinue.` : "The user declined those commands. Do not ask again. Say what was and was not done.";
+        sessionId = result.sessionId;
+        prompt = sessionId ? told : `${first}\n\n${told}`;
+      }
+    });
+  }
+
   /** Ask mode: the lead answers, and nothing changes. */
   function chat(goal: string): void {
     aside("Never mind, then.", async (run, used) => {
@@ -429,6 +484,7 @@ export async function shell(options: ShellOptions): Promise<void> {
   }
 
   function begin(goal: string, how: Mode = mode): void {
+    if (how === "solo") return solo(goal);
     if (how === "plan") return planGoal(goal);
     if (how === "ask") return chat(goal);
     if (how === "review") return review(/^(go|review|now)?[.!]?$/i.test(goal) ? "" : goal);
@@ -538,6 +594,7 @@ export async function shell(options: ShellOptions): Promise<void> {
       case "mode":
         mode = MODES.find((m) => m === rest) ?? MODES[(MODES.indexOf(mode) + 1) % MODES.length];
         return say(`Mode ${ABOUT[mode]}.`);
+      case "solo":
       case "plan":
       case "ask":
       case "debug":

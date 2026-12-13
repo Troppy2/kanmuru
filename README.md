@@ -76,6 +76,7 @@ Shift+Tab steps through them, or `/mode <name>`.
 
 | Mode | What a goal does |
 |------|------------------|
+| `solo` | one model edits your folder directly, and asks before running commands. Set `"mode": "solo"` in your config to start here |
 | `build` | the team gets to work |
 | `plan` | the lead asks you questions, writes a spec to `.kanmuru/specs/`, then asks: build it, change it, or keep it |
 | `ask` | the lead answers. Nothing changes and no run is started |

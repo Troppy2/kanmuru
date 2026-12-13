@@ -63,7 +63,7 @@ function guessed(repo: string): { test: string[]; setup: string[] } {
   return found;
 }
 
-export const MODES = ["build", "plan", "ask", "debug", "review", "race", "loop"] as const;
+export const MODES = ["solo", "build", "plan", "ask", "debug", "review", "race", "loop"] as const;
 export type Mode = (typeof MODES)[number];
 
 export function commandList(context: Context): Command[] {
@@ -195,6 +195,7 @@ function builtIn(context: Context): Command[] {
   const listed: Command[] = [
     { name: "help", hint: "every command and key" },
     { name: "mode", hint: "what a goal does (also Shift+Tab)", wholeLine: true, args: () => ({ choices: words(...MODES) }) },
+    shortcut("solo", "one model works right in this folder", "<what to do>"),
     shortcut("plan", "questions, then a spec", "<what to spec>"),
     shortcut("ask", "answers, no changes", "<question>"),
     shortcut("debug", "reproduce a bug, then fix it", "<what's broken>"),
