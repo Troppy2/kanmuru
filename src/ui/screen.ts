@@ -17,6 +17,10 @@ export interface Command {
   args?: (before: string[]) => Arguments;
   /** Everything after the name is one piece of free text, such as a shell command. */
   wholeLine?: boolean;
+  /** A shortcut: it works, but the menu keeps it back. */
+  minor?: boolean;
+  /** Listed only while there is something for it to do. */
+  when?: () => boolean;
 }
 
 export interface Choice {
@@ -376,8 +380,10 @@ export class Screen {
     let found = typed.match(/^\/(\S*)$/);
     if (found) {
       const name = found[1];
-      const items = this.options.commands
-        .filter((c) => c.name.startsWith(name))
+      const matching = this.options.commands.filter((c) => c.name.startsWith(name));
+      // What is held back still shows once nothing else matches what you typed.
+      const useful = matching.filter((c) => !c.minor && (c.when?.() ?? true));
+      const items = (useful.length ? useful : matching)
         .sort((a, b) => Number(b.name === name) - Number(a.name === name))
         .map((c) => ({ label: `/${c.name}`, hint: c.hint, line: `/${c.name}`, command: c }));
       return { items, usage: "", enterAccepts: true };

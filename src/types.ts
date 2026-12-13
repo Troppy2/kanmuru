@@ -100,6 +100,8 @@ export interface Task {
   shellRounds?: number;
   /** Commit the task's worktree started from. */
   startRef?: string;
+  /** Two workers have already had their go at it. */
+  raced?: boolean;
 }
 
 export interface Call {
@@ -131,6 +133,10 @@ export interface RunState {
   refs?: string[];
   /** What was said earlier in the session, so "that" and "it" mean something. */
   context?: string;
+  /** Debug: a test has to prove the bug. Race: two workers per task. */
+  kind?: "debug" | "race";
+  /** The goal pulled in text other people wrote, so commands need your OK. */
+  guarded?: boolean;
   status: "planning" | "running" | "finished" | "stopped";
   /** The lead's reply when the goal needed no tasks. */
   answer?: string;

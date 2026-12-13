@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { claudeArgs, claudeReader, parseClaude } from "../src/adapters/claude.ts";
 import { opencodeConfig } from "../src/adapters/opencode.ts";
 import { DEFAULTS, loadConfig, merge, type Config } from "../src/config.ts";
-import { lookCopy } from "../src/direct.ts";
+import { lookCopy, uncommitted } from "../src/direct.ts";
 import { Feed } from "../src/feed.ts";
 import { git } from "../src/git.ts";
 import { interview, parseInterview, saveSpec } from "../src/interview.ts";
@@ -18,10 +18,11 @@ import { grantReads, parseReads, refuse } from "../src/refs.ts";
 import { createRun, execute, integrationDir, taskDir, type Deps } from "../src/runner.ts";
 import { listFiles } from "../src/shadow.ts";
 import { shell } from "../src/shell.ts";
-import { writeAnswer } from "../src/store.ts";
+import { latestRun, writeAnswer } from "../src/store.ts";
 import { noUsage, type Adapter, type AgentRequest, type AgentResult } from "../src/types.ts";
 import { Screen } from "../src/ui/screen.ts";
 import { painter, strip, width } from "../src/ui/style.ts";
+import { commandList } from "../src/ui/suggest.ts";
 import { windows } from "../src/ui/windows.ts";
 
 process.env.KANMURU_HOME = mkdtempSync(join(tmpdir(), "kanmuru-modes-"));
@@ -501,4 +502,106 @@ test("in a session, added folders and the last exchange go with the next goal", 
   await session;
   assert.match(prompts[1], /Earlier in this session[\s\S]*which field was it[\s\S]*userName/);
   assert.match(prompts[1], /\.kanmuru-refs\//);
+});
+
+test("debug mode only accepts a fix whose test fails without it", async () => {
+  const repo = folder();
+  writeFileSync(join(repo, "src.txt"), "broken");
+  writeFileSync(join(repo, "check.js"), "const fs = require('fs');\nif (fs.existsSync('tests/expect.txt') && fs.readFileSync('src.txt', 'utf8') !== fs.readFileSync('tests/expect.txt', 'utf8')) process.exit(1);\n");
+  const made = fake((request, nth) => {
+    if (request.role === "plan") return ONE;
+    if (request.role === "review") return "APPROVE";
+    mkdirSync(join(request.cwd, "tests"), { recursive: true });
+    writeFileSync(join(request.cwd, "src.txt"), "fixed");
+    if (nth === 2) writeFileSync(join(request.cwd, "tests", "nothing.txt"), "proves nothing");
+    if (nth === 3) writeFileSync(join(request.cwd, "tests", "expect.txt"), "fixed");
+    return "done";
+  });
+  const state = await createRun(repo, "goal");
+  state.kind = "debug";
+  await execute(state, { config: config({ test: "node check.js" }), adapters: { fake: made.adapter } });
+  const work = made.requests.filter((r) => r.role === "work").map((r) => r.prompt);
+  assert.match(made.requests[0].prompt, /bug report/);
+  assert.match(work[1], /Add a test that fails without your fix/);
+  assert.match(work[2], /passes even without your fix/);
+  assert.equal(state.tasks[0].status, "done");
+  assert.equal(readFileSync(join(repo, "src.txt"), "utf8"), "fixed");
+});
+
+test("race mode: two workers try, the critic picks, and only the winner lands", async () => {
+  const repo = folder();
+  const lines: string[] = [];
+  const made = fake((request) => {
+    if (request.role === "plan") return ONE;
+    if (request.role === "review") return request.prompt.startsWith("Two workers") ? "PICK: B, it is cleaner" : "APPROVE";
+    writeFileSync(join(request.cwd, "a.txt"), request.model);
+    if (request.model === "small") writeFileSync(join(request.cwd, "extra.txt"), "loser");
+    return "done";
+  });
+  const state = await createRun(repo, "goal");
+  state.kind = "race";
+  await execute(state, { config: config({ workers: ["fake:small", "fake:other"] }), adapters: { fake: made.adapter }, log: (line) => lines.push(line) });
+  const work = made.requests.filter((r) => r.role === "work");
+  assert.equal(work.length, 2);
+  assert.notEqual(work[0].cwd, work[1].cwd);
+  assert.equal(state.tasks[0].status, "done");
+  assert.equal(state.tasks[0].model, "fake:other");
+  assert.equal(readFileSync(join(repo, "a.txt"), "utf8"), "other");
+  assert.equal(existsSync(join(repo, "extra.txt")), false);
+  assert.ok(lines.some((line) => line.includes("fake:other wins")));
+});
+
+test("review reads what is not committed, without secrets", async () => {
+  const repo = folder();
+  await assert.rejects(uncommitted(repo), /needs a git project/);
+  for (const args of [["init", "-q"], ["config", "user.name", "t"], ["config", "user.email", "t@t"]]) execFileSync("git", args, { cwd: repo });
+  writeFileSync(join(repo, "a.txt"), "one\n");
+  execFileSync("git", ["add", "-A"], { cwd: repo });
+  execFileSync("git", ["commit", "-qm", "first"], { cwd: repo });
+  assert.equal(await uncommitted(repo), undefined);
+  writeFileSync(join(repo, "a.txt"), "two\n");
+  writeFileSync(join(repo, "new.txt"), "brand new");
+  writeFileSync(join(repo, ".env"), "KEY=sk-nope");
+  const diff = (await uncommitted(repo))!;
+  assert.match(diff, /\+two/);
+  assert.match(diff, /new file: new\.txt\nbrand new/);
+  assert.doesNotMatch(diff, /sk-nope/);
+});
+
+test("the menu lists only what there is something to do with", () => {
+  const listed = commandList({ repo: folder(), settings: () => config(), tasks: () => [], refresh: () => {} });
+  const shown = listed.filter((c) => !c.minor && (c.when?.() ?? true)).map((c) => c.name);
+  assert.deepEqual(shown, ["help", "mode", "agent", "usage", "model", "effort", "add-dir", "shell", "settings", "clear", "exit"]);
+  // Everything that used to be there still completes when typed.
+  for (const name of ["plan", "loop", "agents", "skip", "report", "models", "test", "notest", "setup", "skill", "mcp", "config", "init"]) {
+    assert.ok(listed.some((c) => c.name === name), name);
+  }
+});
+
+test("in a session, ask answers without starting a run", async () => {
+  const repo = folder("asking");
+  const seen: AgentRequest[] = [];
+  const fakeAdapter: Adapter = { run: async (request) => (seen.push(request), reply("it lives in src/config.ts")) };
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let out = "";
+  output.on("data", (chunk) => (out += chunk));
+  const until = async (text: string) => {
+    for (let i = 0; i < 400 && !strip(out).includes(text); i++) await new Promise((r) => setTimeout(r, 25));
+    assert.ok(strip(out).includes(text), strip(out).slice(-3000));
+  };
+  const session = shell({ repo, input, output, config: () => config(), adapters: () => ({ fake: fakeAdapter }) });
+  await until("the critters type");
+  input.write("/mode ask\n");
+  await until("Mode ask");
+  input.write("where is the config\n");
+  await until("src/config.ts");
+  input.write("/review\n");
+  await until("needs a git project");
+  input.write("/exit\n");
+  await session;
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].cwd, repo);
+  assert.equal(seen[0].shell, false);
+  assert.equal(latestRun(repo), undefined);
 });

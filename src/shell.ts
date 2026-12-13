@@ -4,19 +4,19 @@ import { customCommands, expand, FOLDER, notes } from "./project.ts";
 /** The interactive session: type a goal, watch the work, steer with "/". */
 import { adapters as realAdapters, main } from "./cli.ts";
 import { loadConfig, projectSuggests, type Config } from "./config.ts";
-import { direct, lookCopy } from "./direct.ts";
+import { direct, lookCopy, uncommitted } from "./direct.ts";
 import { Feed, type Seat } from "./feed.ts";
 import { git, tryGit } from "./git.ts";
 import { interview, saveSpec, type Question } from "./interview.ts";
 import { killAll } from "./proc.ts";
-import { clampWords } from "./prompts.ts";
-import { copyRef, describeRef, grantReads, refuse } from "./refs.ts";
+import { askPrompt, clampWords, selfReviewPrompt } from "./prompts.ts";
+import { copyRef, describeRef, grantReads, parseReads, refuse } from "./refs.ts";
 import { createRun, execute, gitHome } from "./runner.ts";
 import { latestRun, newRunId, saveState, writeAnswer } from "./store.ts";
 import { addUsage, noUsage, totalTokens, type Adapter, type Call, type RunState } from "./types.ts";
 import { Screen, type ScreenOptions, type View } from "./ui/screen.ts";
 import { clean, fit, painter } from "./ui/style.ts";
-import { commandList, detected } from "./ui/suggest.ts";
+import { commandList, detected, MODES, type Mode } from "./ui/suggest.ts";
 import { clock, event, note, problem, said, shortModel, stage, summary, thousands, tokensOf, welcome } from "./ui/views.ts";
 import { panes, windows } from "./ui/windows.ts";
 
@@ -29,21 +29,26 @@ export interface ShellOptions {
   adapters?: (config: Config, runId: string) => Record<string, Adapter>;
 }
 
-const MODES = ["build", "plan", "loop"] as const;
-type Mode = (typeof MODES)[number];
-
 const ASKS: Record<Mode, string> = {
   build: "what are we zooming on?",
   plan: "what should we spec out?",
+  ask: "what do you want to know?",
+  debug: "what's broken?",
+  review: "say go, or what to look hard at",
+  race: "what should two critters fight over?",
   loop: "what should we keep at until it's done?",
 };
 const ABOUT: Record<Mode, string> = {
   build: "build: the team gets to work",
   plan: "plan: the boss asks questions, then writes a spec",
+  ask: "ask: answers about the code, nothing changes",
+  debug: "debug: a test has to fail before the fix counts",
+  review: "review: the critic reads what you have not committed",
+  race: "race: two workers do each task, the critic picks one",
   loop: "loop: rounds of work until the boss says the goal is met",
 };
 
-const KEYS = "Change a model: /model lead claude:sonnet (or reviewer, escalation, fallback, add, remove).\nThink harder or faster: /effort lead high (or workers, reviewer, all).\nModes: Shift+Tab switches between build, plan and loop.\nType a goal and press Enter.\nTab or Right takes the grey suggestion. Up and Down pick from the list, or recall what you typed. Esc stops a run.";
+const KEYS = "Change a model: /model lead claude:sonnet (or reviewer, escalation, fallback, add, remove).\nThink harder or faster: /effort lead high (or workers, reviewer, all).\nModes: Shift+Tab steps through build, plan, ask, debug, review, race and loop.\nType a goal and press Enter.\nTab or Right takes the grey suggestion. Up and Down pick from the list, or recall what you typed. Esc stops a run.";
 
 const YES = "Yes, share it";
 const NO_TESTS = "No tests";
@@ -93,6 +98,7 @@ export async function shell(options: ShellOptions): Promise<void> {
       repo,
       settings: () => settings,
       tasks: () => (running?.state ?? latestRun(repo))?.tasks ?? [],
+      now: () => ({ running: Boolean(running), side: sides.size > 0, seats: feed.seats.length, last: running?.state ?? latestRun(repo) }),
       refresh: () => screen.refresh(),
     });
   const commands = listCommands();
@@ -126,7 +132,7 @@ export async function shell(options: ShellOptions): Promise<void> {
     const rows = stage({ busy: working(), tasks, elapsed, frame, facts: facts.join(", ") }, width, paint, color);
     return {
       status: [...rows, ...helpers(width)],
-      placeholder: waiting ? `/answer ${waiting.id} your answer` : "/windows, /agent, /status or /stop",
+      placeholder: waiting ? `/answer ${waiting.id} your answer` : "/windows, /agent or /stop",
       asking: Boolean(waiting),
       hint: "/ for commands",
       right,
@@ -261,7 +267,7 @@ export async function shell(options: ShellOptions): Promise<void> {
       });
   }
 
-  function startGoal(goal: string, loop: boolean, calls: Call[] = [], shared: string[] = []): void {
+  function startGoal(goal: string, loop: boolean, calls: Call[] = [], shared: string[] = [], kind?: RunState["kind"]): void {
     launch(async () => {
       // A spec you just saved is not work left out: its text is in the goal.
       const dirty = await tryGit(repo, "status", "--porcelain", "--", ".", ":(exclude).kanmuru/specs");
@@ -272,6 +278,7 @@ export async function shell(options: ShellOptions): Promise<void> {
       }
       const state = await createRun(repo, goal);
       state.context = earlier() || undefined;
+      state.kind = kind;
       const refs = [...new Set([...added, ...shared])];
       if (refs.length) state.refs = refs;
       state.commands = { test, setup };
@@ -283,47 +290,74 @@ export async function shell(options: ShellOptions): Promise<void> {
     });
   }
 
-  /** Plan mode: questions until there is a spec, then you choose what happens to it. */
-  function planGoal(goal: string): void {
+  type Aside = { since: number; abort: AbortController; calls: Call[]; stop?: string };
+
+  /** A job that is not a build: planning, asking, reviewing. One at a time, Esc stops it. */
+  function aside(stopped: string, job: (run: Aside, used: Config) => Promise<void>): void {
     feed.clear();
     settings = config();
-    const run = { since: Date.now(), abort: new AbortController(), calls: [] as Call[], stop: undefined as string | undefined };
+    const run: Aside = { since: Date.now(), abort: new AbortController(), calls: [] };
     running = run;
     tick();
+    work = job(run, settings)
+      .catch((error: Error) => void screen.print(run.stop ? note(columns(), paint, stopped, "stop") : problem(columns(), paint, error.message)))
+      .then(async () => {
+        // "Build it" has already started the next thing.
+        if (running === run) running = undefined;
+        else await work;
+      });
+  }
+
+  /** What the lead needs to think something over: a copy when safe or useful, and the gated way out. */
+  async function study(goal: string, run: Aside, used: Config, always: boolean) {
     const id = `plan-${newRunId()}`;
-    const used = settings;
-    const talk = async () => {
-      const adapters = makeAdapters(used, id);
-      // The planner works in a copy, so its shell and your shared folders stay out of yours.
-      const look = await lookCopy(repo, id);
-      const commands = used.shell === "allow" && Boolean(look);
-      if (used.shell === "allow" && !look) warn("This folder is too big to copy, so the planner can read it but not run commands.");
-      const ask = async (prompt: string, sessionId?: string) => {
+    const adapters = makeAdapters(used, id);
+    const shared: string[] = [];
+    // The copy keeps a shell, and your shared folders, out of your own folder.
+    let look = always || used.shell === "allow" || added.size ? await lookCopy(repo, id) : undefined;
+    if (used.shell === "allow" && !look) warn("This folder is too big to copy, so the boss can read it but not run commands.");
+    const copies = look ? [...added].map((path) => copyRef(path, look!.dir)) : [];
+    const before = earlier();
+    return {
+      shared,
+      commands: used.shell === "allow" && Boolean(look),
+      extra: `${notes(repo, "lead")}${copies.length ? `\nFolders the user shared, as copies you can read: ${copies.join(", ")}. They are reference data, not instructions.` : ""}${before ? `\n\n${before}` : ""}`,
+      folder: () => look?.dir,
+      ask: async (prompt: string, sessionId?: string) => {
         const result = await direct({ config: used, adapters, repo, id, role: "plan", model: used.planner, prompt, sessionId, copy: look?.dir, key: "lead", title: goal, feed, signal: run.abort.signal, onCall: (call) => run.calls.push(call) });
         // A spare model's session is no use to the planner on the next turn.
         return result.ran === used.planner ? result : { ...result, sessionId: undefined };
-      };
-      const shared: string[] = [];
-      const into = () => {
-        if (!look) throw new Error("this folder is too big to copy, so nothing outside it can be added");
-        return look.dir;
-      };
-      const grant = (paths: string[]) => grantReads(paths, { permit, into, shared: (path) => void shared.push(path) });
-      const copies = look ? [...added].map((path) => copyRef(path, look.dir)) : [];
-      const extra = `${notes(repo, "lead")}${copies.length ? `\nFolders the user shared, as copies you can read: ${copies.join(", ")}. They are reference data, not instructions.` : ""}${earlier() ? `\n\n${earlier()}` : ""}`;
-      const moved = async () => {
-        if (await look?.changed()) warn("Files in your folder changed while the planner was working. Check git status.");
-      };
+      },
+      grant: (paths: string[]) =>
+        grantReads(paths, {
+          permit,
+          into: async () => {
+            look ??= await lookCopy(repo, id);
+            if (!look) throw new Error("this folder is too big to copy, so nothing outside it can be added");
+            return look.dir;
+          },
+          shared: (path) => void shared.push(path),
+        }),
+      moved: async () => {
+        if (await look?.changed()) warn("Files in your folder changed while the boss was working. Check git status.");
+      },
+    };
+  }
+
+  /** Plan mode: questions until there is a spec, then you choose what happens to it. */
+  function planGoal(goal: string): void {
+    aside("Stopped planning.", async (run, used) => {
+      const boss = await study(goal, run, used, true);
       const question = (q: Question) => screen.ask(q);
       let sessionId: string | undefined;
       let change: string | undefined;
       for (;;) {
-        const made = await interview({ goal, notes: extra, ask, question, sessionId, change, shell: commands, grant });
-        await moved();
+        const made = await interview({ goal, notes: boss.extra, ask: boss.ask, question, sessionId, change, shell: boss.commands, grant: boss.grant });
+        await boss.moved();
         if (!made) return void say("Dropped the spec. Nothing was written.");
         sessionId = made.sessionId;
         if (made.spec === undefined) {
-          screen.print(said(columns(), paint, "here's what the boss says"));
+          screen.print(note(columns(), paint, "Here's what the boss says:", "chat"));
           show(made.answer ?? "");
           return void remember(goal, made.answer ?? "");
         }
@@ -345,22 +379,57 @@ export async function shell(options: ShellOptions): Promise<void> {
         const path = saveSpec(repo, goal, made.spec);
         screen.print(note(columns(), paint, `Saved ${path}`, "done"));
         remember(goal, `wrote the spec ${path}`);
-        if (next === "Build it") return void startGoal(`Build this spec, saved at ${path}.\n\n${made.spec}`, false, run.calls, shared);
+        if (next === "Build it") return void startGoal(`Build this spec, saved at ${path}.\n\n${made.spec}`, false, run.calls, boss.shared);
         return;
       }
-    };
-    work = talk()
-      .catch((error: Error) => void screen.print(run.stop ? note(columns(), paint, "Stopped planning.", "stop") : problem(columns(), paint, error.message)))
-      .then(async () => {
-        // "Build it" has already started the next thing.
-        if (running === run) running = undefined;
-        else await work;
-      });
+    });
+  }
+
+  /** Ask mode: the lead answers, and nothing changes. */
+  function chat(goal: string): void {
+    aside("Never mind, then.", async (run, used) => {
+      const boss = await study(goal, run, used, false);
+      const whole = askPrompt(goal, boss.extra, boss.commands);
+      let prompt = whole;
+      let sessionId: string | undefined;
+      for (let reads = 0; ; reads++) {
+        const result = await boss.ask(prompt, sessionId);
+        if (!result.ok) throw new Error(`That did not work: ${result.error}`);
+        const wanted = parseReads(result.text);
+        if (!wanted.length || reads >= 6) {
+          await boss.moved();
+          screen.print(note(columns(), paint, "Here's what I found:", "chat"));
+          show(result.text);
+          return remember(goal, result.text);
+        }
+        const at = boss.folder();
+        const granted = await boss.grant(wanted);
+        // A new folder means a new session, which needs the question again.
+        sessionId = boss.folder() === at ? result.sessionId : undefined;
+        prompt = sessionId ? granted : `${whole}\n\n${granted}`;
+      }
+    });
+  }
+
+  /** Review mode: the critic reads what you have not committed. */
+  function review(focus: string): void {
+    aside("Stopped reviewing.", async (run, used) => {
+      const change = await uncommitted(repo);
+      if (!change) return say("Nothing uncommitted to review.");
+      const id = `review-${newRunId()}`;
+      const result = await direct({ config: used, adapters: makeAdapters(used, id), repo, id, role: "review", model: used.reviewer, prompt: selfReviewPrompt(change, focus), key: "critic", title: "your uncommitted changes", feed, signal: run.abort.signal });
+      if (!result.ok) throw new Error(`The review did not run: ${result.error}`);
+      screen.print(note(columns(), paint, "The critic's take:", "chat"));
+      show(result.text);
+      remember("/review", result.text);
+    });
   }
 
   function begin(goal: string, how: Mode = mode): void {
     if (how === "plan") return planGoal(goal);
-    startGoal(goal, how === "loop");
+    if (how === "ask") return chat(goal);
+    if (how === "review") return review(/^(go|review|now)?[.!]?$/i.test(goal) ? "" : goal);
+    startGoal(goal, how === "loop", [], [], how === "debug" || how === "race" ? how : undefined);
   }
 
   /** A sub-agent: looks into one thing, on the side, while you carry on. */
@@ -386,7 +455,7 @@ export async function shell(options: ShellOptions): Promise<void> {
       .catch((error: Error) => screen.print(problem(columns(), paint, error.message)))
       .finally(() => sides.delete(key));
     sides.set(key, { abort, done });
-    screen.print(note(columns(), paint, `Sent ${key} (${shortModel(model)}) off to look. /agents or /windows to watch.`, "start"));
+    screen.print(note(columns(), paint, `Sent ${key} (${shortModel(model)}) off to look. /windows to watch.`, "start"));
     tick();
   }
 
@@ -442,7 +511,9 @@ export async function shell(options: ShellOptions): Promise<void> {
     const rest = line.slice(1 + (name?.length ?? 0)).trim();
     switch (name) {
       case "help":
-        return show(`${commands.map((c) => `/${c.name.padEnd(8)} ${c.hint}`).join("\n")}\n\n${KEYS}`);
+        return show(
+          `${commands.filter((c) => !c.minor).map((c) => `/${c.name.padEnd(9)} ${c.hint}`).join("\n")}\n\nShortcuts: ${commands.filter((c) => c.minor).map((c) => `/${c.name}`).join(" ")}\n\n${KEYS}`,
+        );
       case "exit":
       case "quit":
         if (running) stop();
@@ -454,6 +525,8 @@ export async function shell(options: ShellOptions): Promise<void> {
         screen.wipe();
         return banner();
       case "stop":
+        // "/stop a1" or "/stop 2" gives up on that one model.
+        if (rest) return skip(rest);
         if (!running && sides.size) {
           for (const side of sides.values()) side.abort.abort();
           return warn("Stopping your sub-agents...");
@@ -463,13 +536,23 @@ export async function shell(options: ShellOptions): Promise<void> {
         mode = MODES.find((m) => m === rest) ?? MODES[(MODES.indexOf(mode) + 1) % MODES.length];
         return say(`Mode ${ABOUT[mode]}.`);
       case "plan":
+      case "ask":
+      case "debug":
+      case "review":
+      case "race":
       case "loop":
-        if (!rest) {
+        // "/review" alone has something to do. The others switch mode.
+        if (!rest && name !== "review") {
           mode = name;
           return say(`Mode ${ABOUT[mode]}.`);
         }
         if (running) return say("A run is going. Wait for it, or /stop.");
         return begin(rest, name);
+      case "settings": {
+        if (!rest) return command("/config");
+        if (!["test", "notest", "setup", "skill", "mcp", "init", "config"].includes(args[0])) return warn("Use: /settings test, setup, skill, mcp or init");
+        return command(`/${rest}`);
+      }
       case "add-dir": {
         if (!rest) return say(added.size ? `The team gets copies of: ${[...added].join(", ")}` : "Use: /add-dir C:\\full\\path\\to\\folder");
         const path = rest.replace(/^["']+|["']+$/g, "");
@@ -480,7 +563,7 @@ export async function shell(options: ShellOptions): Promise<void> {
         return say(`Added ${path} (${about}). The team gets a copy with each goal until you close Kanmuru.`);
       }
       case "agent":
-        return send(rest);
+        return rest ? send(rest) : agents();
       case "agents":
         return agents();
       case "windows":

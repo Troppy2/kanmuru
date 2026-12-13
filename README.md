@@ -72,16 +72,24 @@ in your folder. Questions work anywhere; building needs a folder under 5,000 fil
 
 ## Modes
 
-Shift+Tab (or `/mode`) switches between them.
+Shift+Tab steps through them, or `/mode <name>`.
 
 | Mode | What a goal does |
 |---|---|
 | build | the team gets to work |
 | plan | the lead asks you questions, writes a spec to `.kanmuru/specs/`, then asks: build it, change it, or keep it |
+| ask | the lead answers. Nothing changes and no run is started |
+| debug | a bug report: the cause is found first, and the fix needs a test |
+| review | the critic reads what you have not committed. Say `go`, or what to look hard at |
+| race | two workers do each task and the critic picks one. Costs about twice as much in worker calls |
 | loop | rounds of work, until the lead says the goal is met (up to 5 rounds) |
 
-`/plan <goal>` and `/loop <goal>` do it once without switching. `kanmuru run --loop` is
-loop mode from the shell.
+`/ask`, `/debug`, `/review` and the rest do it once without switching. `kanmuru run --loop`
+is loop mode from the shell.
+
+In debug mode with a test command set, Kanmuru takes the fix back out and runs the tests
+again: a test that still passes does not count. Racers get one try each. If neither passes,
+the task carries on the usual way.
 
 Questions from Kanmuru show as a list: arrows or a number to pick, space to tick when you
 may choose several, the last line to type your own, Esc to skip.
@@ -90,7 +98,7 @@ may choose several, the last line to type your own, Esc to skip.
 
 `/agent where do we check auth?` sends a helper to look into something while you carry on,
 even during a run. It can read, not change. Name a model to use it:
-`/agent claude:haiku ...`. `/agents` lists who has worked.
+`/agent claude:haiku ...`. `/agent` on its own lists who has worked.
 
 `/windows` splits the screen: one pane per model with what it is writing and which files it
 opens, and a strip of who told whom what. A number zooms a pane, `x` stops that model,
@@ -100,7 +108,7 @@ Esc goes back.
 
 A model that says nothing for 3 minutes (`limits.idleMinutes`) is stopped. A worker's task
 moves to the next model; the lead and critic are replaced by `fallback`. A task that has
-been quiet for 30 seconds says so, and `/skip` moves on without waiting.
+been quiet for 30 seconds says so, and `/stop <name>` moves on without waiting.
 
 ## Shell access
 
@@ -115,7 +123,8 @@ Without it the lead and workers can read, search (grep and glob) and, for worker
 
 `allow` is looser than Claude Code itself, which asks before commands that change things:
 Kanmuru runs models in the background, where there is nothing to click. A shell can reach
-anything your account can. The lead starts in a copy of the project and your checkout is
+anything your account can. A run that reads GitHub issues drops back to `ask`, since other people
+wrote that text. The lead starts in a copy of the project and your checkout is
 watched, but that does not stop a command that reaches elsewhere. Sub-agents and the critic
 never get a shell.
 
@@ -134,23 +143,26 @@ A session remembers its last four exchanges, so "rename that one" means somethin
 
 ## Commands
 
+The menu under `/` lists only what there is something to do with.
+
 | In a session | What it does |
 |---|---|
+| `/mode` | build, plan, ask, debug, review, race or loop |
+| `/agent` | send a helper to look. On its own, lists who has worked |
+| `/windows` | split screen |
 | `/status` | what each task is doing |
 | `/answer 2 use the second option` | reply to a task that is waiting |
-| `/stop` or Esc | stop the run |
+| `/stop` or Esc | stop the run. `/stop a1` or `/stop 2` gives up on one model |
 | `/resume` | carry on the last run |
 | `/diff`, `/take` | see the changed files, then merge them into your branch |
-| `/report`, `/usage` | the last run, or tokens and cost across all runs |
-| `/plan`, `/loop`, `/mode` | modes, above |
-| `/agent`, `/agents`, `/windows` | sub-agents and the split screen |
-| `/skip` | give up on a slow model and use another |
-| `/add-dir <folder>` | share a folder outside this project |
-| `/model`, `/models`, `/effort` | who does what, and how hard they think |
-| `/test`, `/notest`, `/setup` | how to check the work |
-| `/skill`, `/mcp`, `/config` | skills, MCP servers, settings |
+| `/usage` | tokens and cost across all runs |
+| `/model`, `/effort` | who does what, and how hard they think |
 | `/shell` | whether the team may run commands (ask, allow, deny) |
+| `/add-dir <folder>` | share a folder outside this project |
+| `/settings` | tests, setup, skills and MCP servers |
 | `/clear`, `/exit` | clear the screen, leave |
+
+The older names (`/plan`, `/test`, `/mcp`, `/report` and so on) still work when you type them.
 
 Type `/` for the menu. A grey suggestion shows what can come next: Tab or Right takes it,
 and Up and Down pick from the list or recall what you typed. Ctrl+C twice also leaves.

@@ -42,6 +42,9 @@ export const gitHome = (state: RunState) => state.gitRepo ?? state.repo;
 /** Files that change what runs on this computer, or what a later agent is told. */
 const PROTECTED =
   /(^|\/)(\.claude|\.kanmuru|\.opencode|\.github|\.husky)\/|(^|\/)(package\.json|opencode\.jsonc?|\.mcp\.json|kanmuru\.config\.json|CLAUDE(\.local)?\.md|AGENTS\.md|\.env[^/]*)$/i;
+const TEST_FILE = /(^|\/)(tests?|__tests__|specs?)\/|[._-](test|spec)\.[a-z0-9]+$|(^|\/)test_[^/]+$|Tests?\.(java|kt|cs)$/i;
+export const isTestFile = (path: string) => TEST_FILE.test(path);
+
 /** Windows treats \ like /, ignores case, and drops dots and spaces at the end of a name. */
 export function isProtected(path: string): boolean {
   const plain = path
@@ -115,6 +118,12 @@ class Run {
     this.firstCall = state.calls.length;
     this.workerTurn = state.tasks.length;
     for (const task of state.tasks) if (task.status === "working") task.status = "queued";
+    if (state.guarded) this.guard();
+  }
+
+  /** From here, commands need your OK. */
+  guard(): void {
+    if (this.config.shell === "allow") this.config = { ...this.config, shell: "ask" };
   }
 
   log(line: string): void {
@@ -140,8 +149,8 @@ class Run {
   }
 
   /** One model call. A lead or critic that hangs is replaced by the spare model. */
-  async call(role: Role, spec: string, prompt: string, cwd: string, sessionId?: string, task?: number): Promise<AgentResult> {
-    const first = await this.once(role, spec, prompt, cwd, sessionId, task);
+  async call(role: Role, spec: string, prompt: string, cwd: string, sessionId?: string, task?: number, lane = ""): Promise<AgentResult> {
+    const first = await this.once(role, spec, prompt, cwd, sessionId, task, lane);
     const spare = this.config.fallback;
     // A hung worker is replaced by the task's own loop.
     if (!first.hung || role === "work" || spec === spare || this.deps.stopped?.() || this.breach) return { ...first, ran: spec };
@@ -149,13 +158,13 @@ class Run {
     return { ...(await this.once(role, spare, prompt, cwd, undefined, task)), ran: spare };
   }
 
-  async once(role: Role, spec: string, prompt: string, cwd: string, sessionId?: string, task?: number): Promise<AgentResult> {
+  async once(role: Role, spec: string, prompt: string, cwd: string, sessionId?: string, task?: number, lane = ""): Promise<AgentResult> {
     const started = Date.now();
     const abort = new AbortController();
     const stop = () => abort.abort();
     this.deps.signal?.addEventListener("abort", stop, { once: true });
     if (this.deps.signal?.aborted) stop();
-    const key = role === "plan" ? "lead" : role === "work" ? `#${task}` : `${role === "review" ? "review" : "advice"} #${task}`;
+    const key = role === "plan" ? "lead" : role === "work" ? `#${task}${lane}` : `${role === "review" ? "review" : "advice"} #${task}`;
     const title = task === undefined ? this.state.goal : (this.byId(task)?.title ?? "");
     const seat = this.deps.feed?.start({ key, role, model: spec, task, title }, stop);
     let result: AgentResult;
@@ -166,7 +175,7 @@ class Run {
       const effort = this.effortFor(role, spec, task);
       const { callMinutes, idleMinutes } = this.config.limits;
       // A shell starts only in a copy: a worker's, or the lead's once there is one.
-      const shell = role === "work" || (role === "plan" && cwd !== this.state.repo);
+      const shell = this.config.shell === "allow" && (role === "work" || (role === "plan" && cwd !== this.state.repo));
       result = await adapter.run({ role, prompt, cwd, shell, model, sessionId, effort, timeoutMs: callMinutes * 60_000, idleMs: idleMinutes * 60_000, signal: abort.signal, onEvent: seat?.event });
     } catch (error) {
       result = { ok: false, text: "", usage: noUsage(), error: (error as Error).message };
@@ -351,6 +360,11 @@ class Run {
     if (wantsIssues(this.state.goal)) {
       this.log("reading your open GitHub issues");
       facts += await readIssues(this.state.repo, this.state.goal);
+      if (this.config.shell === "allow") {
+        this.state.guarded = true;
+        this.guard();
+        this.log("this goal reads GitHub issues, so commands need your OK in this run");
+      }
     }
     this.log(`planning with ${planner}`);
     let shared: string[] = [];
@@ -366,7 +380,7 @@ class Run {
     }
     const commands = this.config.shell === "allow" && this.planDir() !== this.state.repo;
     if (existsSync(integrationDir(this.state.id))) installSkills(this.skills, integrationDir(this.state.id));
-    let prompt = prompts.planPrompt(this.state.goal, limits.tasks, test, skillList(this.skills), facts, shared, commands) + this.pinned("lead");
+    let prompt = prompts.planPrompt(this.state.goal, limits.tasks, test, skillList(this.skills), facts, shared, commands) + (this.state.kind === "debug" ? prompts.DEBUG_PLAN : "") + this.pinned("lead");
     let sessionId: string | undefined;
     for (let attempt = 0; ; attempt++) {
       const result = await this.lead(prompt, sessionId);
@@ -574,7 +588,8 @@ class Run {
     const shared = this.share(dir);
     this.log(`task ${task.id} on ${task.model}: ${task.title}`);
     this.talk("lead", `#${task.id}`, task.title);
-    const first = () => prompts.workPrompt(task, state.tasks, this.drain(task), config.shell, shared) + skillMenu(this.skills, task.skills) + this.pinned("workers");
+    const first = () =>
+      prompts.workPrompt(task, state.tasks, this.drain(task), this.config.shell, shared) + (state.kind === "debug" ? prompts.DEBUG_WORK : "") + skillMenu(this.skills, task.skills) + this.pinned("workers");
     let prompt: string;
     if (task.shellPending?.length) {
       // Commands you were asked about: run them now, or say they were declined.
@@ -587,6 +602,28 @@ class Run {
       prompt = task.sessionId ? prompts.followUp("Continue the task.", this.drain(task)) : first();
     }
     let followUps = 0;
+
+    if (state.kind === "race" && !task.raced && !task.sessionId) {
+      task.raced = true;
+      const winner = await this.race(task, dir, prompt);
+      if (this.deps.stopped?.()) {
+        task.raced = false;
+        task.status = "queued";
+        return;
+      }
+      if (winner) {
+        task.model = winner;
+        const outcome = await this.accept(task, dir);
+        if (!outcome) {
+          task.status = "done";
+          this.failedInRow = 0;
+          return this.log(`task ${task.id} done`);
+        }
+        if ("ask" in outcome) return this.ask(task, outcome.ask);
+        task.attempts++;
+        prompt = `${prompt}\n\nThis folder holds an earlier attempt. The problem:\n${outcome.redo}`;
+      }
+    }
     const tried = new Set([task.model]);
 
     for (;;) {
@@ -686,6 +723,66 @@ class Run {
     }
   }
 
+  /** Debug mode: the new test has to fail once the fix is taken back out. */
+  async proof(task: Task, dir: string): Promise<string | undefined> {
+    if (!this.config.test) return undefined;
+    const names = (await git.git(dir, "diff", "--name-only", "--no-renames", "-z", task.startRef!, "HEAD")).split("\0").filter(Boolean);
+    const fix = names.filter((name) => !isTestFile(name));
+    if (fix.length === names.length) return "Add a test that fails without your fix.";
+    if (!fix.length) return "You added a test but have not fixed the bug yet.";
+    await git.git(dir, "restore", `--source=${task.startRef}`, "--staged", "--worktree", "--", ...fix.map((name) => `:(literal)${name}`));
+    const fails = await this.runTest(dir);
+    await git.git(dir, "reset", "-q", "--hard", "HEAD");
+    return fails ? undefined : "Your test passes even without your fix, so it does not catch the bug. Make it fail for the real reason.";
+  }
+
+  /** Race mode: two workers, one winner, whose work ends up in the task's folder. */
+  async race(task: Task, dir: string, prompt: string): Promise<string | undefined> {
+    const rival = [...this.config.workers, this.config.fallback].find((model) => model !== task.model);
+    if (!rival) return undefined;
+    this.log(`task ${task.id}: ${task.model} and ${rival} are racing`);
+    const lanes = [
+      { lane: "a", model: task.model },
+      { lane: "b", model: rival },
+    ].map((l) => ({ ...l, dir: `${dir}-${l.lane}` }));
+    // Git adds worktrees one at a time.
+    for (const l of lanes) if (!existsSync(l.dir)) await git.addWorktree(gitHome(this.state), l.dir, `${taskBranch(this.state.id, task.id)}-${l.lane}`, task.startRef!);
+    const drafts = await Promise.all(lanes.map((l) => this.draft(task, l.model, l.lane, l.dir, prompt)));
+    const good = drafts.filter((d) => d !== undefined);
+    if (!good.length) {
+      this.log(`task ${task.id}: neither got there, carrying on the usual way`);
+      return undefined;
+    }
+    let winner = good[0];
+    if (good.length === 2) {
+      const judged = await this.call("review", this.config.reviewer, prompts.racePrompt(task, good[0].diff, good[1].diff), dir, undefined, task.id);
+      if (judged.ok) winner = good[prompts.parsePick(judged.text)];
+    }
+    this.log(`task ${task.id}: ${winner.model} wins`);
+    await git.git(dir, "reset", "-q", "--hard", winner.commit);
+    return winner.model;
+  }
+
+  /** One racer's single try. Undefined when it is not worth judging. */
+  async draft(task: Task, model: string, lane: string, dir: string, prompt: string): Promise<{ model: string; commit: string; diff: string } | undefined> {
+    try {
+      if (await this.setUp(dir)) return undefined;
+      installSkills(this.skills, dir);
+      this.share(dir);
+      const result = await this.call("work", model, prompt, dir, undefined, task.id, lane);
+      if (!result.ok || this.breach) return undefined;
+      const changed = await this.changes(task, dir);
+      // A racer that touched a protected file drops out: the usual way asks you about it.
+      if (!changed.length || changed.some(isProtected)) return undefined;
+      await git.commitStaged(dir, cleanTitle(task.title));
+      if (await this.runTest(dir)) return undefined;
+      return { model, commit: await git.head(dir), diff: await git.diffFrom(dir, task.startRef!) };
+    } catch (error) {
+      this.log(`task ${task.id}: ${model} dropped out: ${(error as Error).message.split("\n")[0]}`);
+      return undefined;
+    }
+  }
+
   /** Test, review, merge. Plain code runs the first and last step. */
   async accept(task: Task, dir: string): Promise<Outcome> {
     try {
@@ -695,13 +792,15 @@ class Run {
     }
     const broken = await this.runTest(dir);
     if (broken) return { redo: broken };
+    const unproven = this.state.kind === "debug" ? await this.proof(task, dir) : undefined;
+    if (unproven) return { redo: unproven };
 
     const diff = await git.diffFrom(dir, task.startRef!);
     const credit = attributionIn(diff);
     if (credit) return { redo: `Remove this line that credits a model: ${credit}` };
     const followed = task.skills.filter((name) => this.skills.some((s) => s.name === name));
     const guides = followed.length ? `\n\nThe worker was told to follow these. Open one if you need it to judge: ${followed.map(skillFile).join(", ")}` : "";
-    const prompt = prompts.reviewPrompt(task, diff, Boolean(this.config.test)) + guides + this.pinned("reviewer");
+    const prompt = prompts.reviewPrompt(task, diff, Boolean(this.config.test)) + (this.state.kind === "debug" ? prompts.debugReview(Boolean(this.config.test)) : "") + guides + this.pinned("reviewer");
     const review = await this.call("review", this.config.reviewer, prompt, dir, undefined, task.id);
     if (!review.ok) return { ask: `The review could not run: ${review.error}. Answer anything to try again.` };
     const verdict = prompts.parseVerdict(review.text);

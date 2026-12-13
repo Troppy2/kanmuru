@@ -7,7 +7,7 @@ import { EFFORTS, EFFORT_ROLES, projectSuggests, type Config, type EffortRole } 
 import { runProcess } from "../proc.ts";
 import { customCommands } from "../project.ts";
 import { allSkills, type Skill } from "../skills.ts";
-import type { Task } from "../types.ts";
+import type { RunState, Task } from "../types.ts";
 import type { Choice, Command } from "./screen.ts";
 import { clean } from "./style.ts";
 import { shortModel } from "./views.ts";
@@ -17,6 +17,8 @@ export interface Context {
   settings: () => Config;
   tasks: () => Task[];
   refresh: () => void;
+  /** What there is to act on, so the menu can leave out the rest. */
+  now?: () => { running: boolean; side: boolean; seats: number; last?: RunState };
 }
 
 const words = (...texts: string[]): Choice[] => texts.map((text) => ({ text }));
@@ -58,6 +60,9 @@ function guessed(repo: string): { test: string[]; setup: string[] } {
   return found;
 }
 
+export const MODES = ["build", "plan", "ask", "debug", "review", "race", "loop"] as const;
+export type Mode = (typeof MODES)[number];
+
 export function commandList(context: Context): Command[] {
   const built = builtIn(context);
   const taken = new Set(built.map((c) => c.name));
@@ -74,6 +79,7 @@ export function commandList(context: Context): Command[] {
 }
 
 function builtIn(context: Context): Command[] {
+
   const { repo, settings } = context;
   let skills: Skill[] | undefined;
   let openModels: string[] | undefined;
@@ -134,44 +140,54 @@ function builtIn(context: Context): Command[] {
     return { choices: pinning && before.length === 3 ? words("lead", "workers", "reviewer") : [] };
   };
 
-  return [
+  const now = () => context.now?.() ?? { running: false, side: false, seats: 0, last: undefined };
+  const idleRun = () => (now().running ? undefined : now().last);
+  const shortcut = (name: string, hint: string, usage: string): Command => ({ name, hint, minor: true, wholeLine: true, args: () => ({ choices: [], usage }) });
+
+  const listed: Command[] = [
     { name: "help", hint: "every command and key" },
-    { name: "plan", hint: "questions, then a spec", wholeLine: true, args: () => ({ choices: [], usage: "<what to spec>" }) },
-    { name: "loop", hint: "work in rounds until the goal is met", wholeLine: true, args: () => ({ choices: [], usage: "<goal>" }) },
-    { name: "mode", hint: "build, plan or loop (also Shift+Tab)", wholeLine: true, args: () => ({ choices: words("build", "plan", "loop") }) },
-    { name: "agent", hint: "send a sub-agent to look into something", needsArgs: true, wholeLine: true, args: () => ({ choices: [], usage: "[model] <question>" }) },
-    { name: "agents", hint: "who has worked, and what they are doing" },
-    { name: "windows", hint: "split screen: watch every model" },
-    { name: "skip", hint: "give up on a slow model and use another", wholeLine: true, args: () => ({ choices: [], usage: "[task number or a1]" }) },
-    { name: "status", hint: "what each task is doing" },
+    { name: "mode", hint: "what a goal does (also Shift+Tab)", wholeLine: true, args: () => ({ choices: words(...MODES) }) },
+    shortcut("plan", "questions, then a spec", "<what to spec>"),
+    shortcut("ask", "answers, no changes", "<question>"),
+    shortcut("debug", "reproduce a bug, then fix it", "<what's broken>"),
+    shortcut("review", "critique your uncommitted changes", "[what to look at]"),
+    shortcut("race", "two workers each, the critic picks", "<goal>"),
+    shortcut("loop", "work in rounds until the goal is met", "<goal>"),
+    { name: "agent", hint: "send a helper to look, or list them", wholeLine: true, args: () => ({ choices: [], usage: "[model] <question>" }) },
+    { name: "agents", hint: "who has worked, and what they are doing", minor: true },
+    { name: "windows", hint: "split screen: watch every model", when: () => now().seats > 0 },
+    { ...shortcut("skip", "give up on a slow model", "[task number or a1]") },
+    { name: "status", hint: "what each task is doing", when: () => now().running || Boolean(now().last) },
     {
       name: "answer",
       hint: "reply to a waiting task",
       needsArgs: true,
+      when: () => context.tasks().some((t) => t.status === "waiting" || t.status === "failed"),
       args: (before) => {
         if (before.length) return { choices: [], usage: "your answer" };
         const open = context.tasks().filter((t) => t.status === "waiting" || t.status === "failed");
         return { choices: open.map((t) => ({ text: String(t.id), hint: clean(t.title) })), usage: "<task> your answer" };
       },
     },
-    { name: "stop", hint: "stop the run (also Esc)" },
-    { name: "resume", hint: "carry on the last run" },
-    { name: "diff", hint: "files the last run changed" },
-    { name: "take", hint: "merge the last run into your branch" },
-    { name: "report", hint: "the last run's report" },
+    { name: "stop", hint: "stop the run (also Esc)", when: () => now().running || now().side },
+    { name: "resume", hint: "carry on the last run", when: () => Boolean(idleRun()) && idleRun()!.status !== "finished" },
+    { name: "diff", hint: "files the last run changed", when: () => Boolean(idleRun()?.branch) },
+    { name: "take", hint: "merge the last run into your branch", when: () => Boolean(idleRun()?.branch) && idleRun()!.isGit !== false },
+    { name: "report", hint: "the last run's report", minor: true },
     { name: "usage", hint: "tokens, cost and savings across all runs" },
     { name: "model", hint: "who does what, and changing it", args: model },
-    { name: "models", hint: "models OpenCode can use" },
+    { name: "models", hint: "models OpenCode can use", minor: true },
     { name: "effort", hint: "how hard each role thinks", args: effort },
-    { name: "test", hint: "how to check the work", wholeLine: true, args: () => ({ choices: words(...detected(repo).test), usage: "<command>" }) },
-    { name: "notest", hint: "skip tests" },
-    { name: "setup", hint: "run once per copy, such as npm ci", wholeLine: true, args: () => ({ choices: words(...detected(repo).setup), usage: "<command>" }) },
+    { name: "test", hint: "how to check the work", minor: true, wholeLine: true, args: () => ({ choices: words(...detected(repo).test), usage: "<command>" }) },
+    { name: "notest", hint: "skip tests", minor: true },
+    { name: "setup", hint: "run once per copy, such as npm ci", minor: true, wholeLine: true, args: () => ({ choices: words(...detected(repo).setup), usage: "<command>" }) },
     { name: "add-dir", hint: "share a folder outside this project", wholeLine: true, args: () => ({ choices: [], usage: "<folder>" }) },
     { name: "shell", hint: "whether the team may run commands", wholeLine: true, args: () => ({ choices: words("ask", "allow", "deny"), usage: "<ask|allow|deny>" }) },
-    { name: "skill", hint: "choose which skills agents see", needsArgs: true, args: skillArgs },
+    { name: "skill", hint: "choose which skills agents see", minor: true, needsArgs: true, args: skillArgs },
     {
       name: "mcp",
       hint: "give workers an MCP server",
+      minor: true,
       needsArgs: true,
       args: (before) => {
         if (!before.length) return { choices: words("add", "remove") };
@@ -179,9 +195,19 @@ function builtIn(context: Context): Command[] {
         return { choices: [], usage: ["name", "url, or -- command", ""][before.length - 1] };
       },
     },
-    { name: "config", hint: "show the settings in use" },
-    { name: "init", hint: "make this project a .kanmuru folder" },
+    { name: "config", hint: "show the settings in use", minor: true },
+    { name: "init", hint: "make this project a .kanmuru folder", minor: true },
+    {
+      name: "settings",
+      hint: "tests, setup, skills, MCP servers",
+      args: (before) => {
+        if (!before.length) return { choices: words("test", "setup", "skill", "mcp", "init") };
+        if (before[0] === "skill" || before[0] === "mcp") return listed.find((c) => c.name === before[0])!.args!(before.slice(1));
+        return { choices: [] };
+      },
+    },
     { name: "clear", hint: "clear the screen" },
     { name: "exit", hint: "leave" },
   ];
+  return listed;
 }

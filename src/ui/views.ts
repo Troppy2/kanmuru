@@ -139,7 +139,7 @@ export function welcome(info: Welcome, columns: number, paint: Paint, color: boo
     // A project can bring its own command, so show it before anything runs.
     ...(info.setup ? [words(`sets up with ${clean(info.setup)}`)] : []),
     ...(info.suggests ? [words(`this project suggests /setup ${clean(info.suggests)}`)] : []),
-    words("/plan writes a spec, /loop keeps going, /windows shows everyone"),
+    words("shift+tab changes mode, /help lists the rest"),
     words("/model swaps a critter, /effort sets how hard they think"),
     ...(info.folder === false ? [words("/init gives this project a .kanmuru folder")] : []),
   ];
@@ -200,7 +200,7 @@ export function stage(s: Stage, columns: number, paint: Paint, color: boolean): 
   const under = " ".repeat(13);
   if (!s.tasks.length) {
     const silent = lead?.heard ? Math.round((Date.now() - lead.heard) / 1000) : 0;
-    const what = lead ? `${shortModel(lead.model)} is on the plan${silent >= 30 ? `, quiet ${silent}s (/skip to move on)` : ""}` : "getting ready";
+    const what = lead ? `${shortModel(lead.model)} is on it${silent >= 30 ? `, quiet ${silent}s (/skip to move on)` : ""}` : "getting ready";
     return [...head, `${under}${paint("gray", fit(what, columns - 14))}`];
   }
   // Keep the unfinished part in view when the list is long.
