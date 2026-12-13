@@ -69,8 +69,11 @@ function crewOf(info: Welcome): Hire[] {
 }
 
 /** The mascot and the crew standing on one floor, or a list when narrow. */
-function lineup(crew: Hire[], columns: number, paint: Paint, color: boolean): string[] {
+function lineup(crew: Hire[], columns: number, paint: Paint, color: boolean, beat?: number): string[] {
   const lead = 18;
+  // Everyone hops on their own count, so they never jump as one.
+  const hop = (seat: number) => beat !== undefined && (beat + seat * 5) % 16 < 2;
+  const boss = beat !== undefined && beat % 23 === 22 ? "kanmuru-blink" : "kanmuru";
   const cell = Math.min(23, Math.floor((columns - 2 - lead) / crew.length));
   if (cell < 19) {
     return [
@@ -80,11 +83,11 @@ function lineup(crew: Hire[], columns: number, paint: Paint, color: boolean): st
     ];
   }
   const art = [
-    drawArt("kanmuru", color),
-    ...crew.map((h) => {
+    drawArt(boss, color, hop(0)),
+    ...crew.map((h, seat) => {
       const { art, rgb } = mascotFor(h.model);
       const left = " ".repeat(Math.max(0, Math.floor((16 - artWidth(art)) / 2)));
-      return drawArt(art, color, false, rgb).map((line) => `${left}${line}`);
+      return drawArt(art, color, hop(seat + 1), rgb).map((line) => `${left}${line}`);
     }),
   ];
   const tall = Math.max(...art.map((a) => a.length));
@@ -98,15 +101,18 @@ function lineup(crew: Hire[], columns: number, paint: Paint, color: boolean): st
   return lines;
 }
 
-/** What you see on arrival: who is on the team and where they are working. */
-export function welcome(info: Welcome, columns: number, paint: Paint, color: boolean): string {
+/**
+ * What you see on arrival: who is on the team and where they are working.
+ * `beat` counts up while the screen is live, which is what makes them move.
+ */
+export function welcome(info: Welcome, columns: number, paint: Paint, color: boolean, beat?: number): string {
   const room = Math.max(10, columns - 4);
   const line = (text: string) => `  ${paint("gray", fit(text, room))}`;
   return [
     "",
     `  ${paint(ACCENT, "ϟ kanmuru", true)}  ${paint("gray", fit("the boss plans, the critters type.", Math.max(1, room - 11)))}`,
     "",
-    ...lineup(crewOf(info), columns, paint, color),
+    ...lineup(crewOf(info), columns, paint, color, beat),
     "",
     line(tail(clean(info.project), room)),
     ...(info.test ? [line(`checks with ${clean(info.test)}`)] : []),

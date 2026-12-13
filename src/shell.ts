@@ -46,6 +46,8 @@ export async function shell(options: ShellOptions): Promise<void> {
   let work: Promise<void> = Promise.resolve();
   let frame = 0;
   const busy = new Set<Busy>();
+  /** The welcome stays on screen, with its critters moving, until your first key. */
+  let live: { beat: number; shown: string; timer: NodeJS.Timeout } | undefined;
   let testGuess: string | undefined;
   const commands = commandList({
     repo,
@@ -63,7 +65,7 @@ export async function shell(options: ShellOptions): Promise<void> {
       const placeholder = likely ? `${likely}  (Tab to use it, or Enter for none)` : "such as npm test, or press Enter for none";
       return { status: [], placeholder, suggestion: likely, asking: true, hint: "How should we check the work?", right };
     }
-    if (!running) return { status: [], placeholder: "what are we zooming on?", asking: false, hint: "/ for commands", right };
+    if (!running) return { banner: live?.shown.split("\n"), status: [], placeholder: "what are we zooming on?", asking: false, hint: "/ for commands", right };
     const elapsed = Date.now() - running.since;
     const tasks = state?.tasks ?? [];
     const waiting = tasks.find((t) => t.status === "waiting");
@@ -84,6 +86,7 @@ export async function shell(options: ShellOptions): Promise<void> {
     paint,
     commands,
     view,
+    touched: () => settle(),
     submit: (line) => void handle(line).catch((error: Error) => screen.print(problem(columns(), paint, error.message))),
     interrupt: () => {
       if (!running) return false;
@@ -95,7 +98,34 @@ export async function shell(options: ShellOptions): Promise<void> {
   const warn = (text: string) => screen.print(note(columns(), paint, text, "warn"));
   /** Command output, indented under what you typed. */
   const show = (text: string) => screen.print(clean(text).split("\n").flatMap((line) => screen.wrap(line, 2)).map((line) => `  ${line}`).join("\n"));
-  const banner = () => screen.print(welcome({ project: repo, lead: settings.planner, workers: settings.workers, reviewer: settings.reviewer, effort: settings.effort, test, setup }, columns(), paint, color));
+  const greeting = (beat?: number) => welcome({ project: repo, lead: settings.planner, workers: settings.workers, reviewer: settings.reviewer, effort: settings.effort, test, setup }, columns(), paint, color, beat);
+  /** Moving needs the whole welcome on screen, with the input under it. */
+  const fits = (text: string) => text.split("\n").length + 6 <= (output.rows || 30);
+
+  /** Freezes the welcome where it is, as ordinary output. */
+  function settle(): void {
+    if (!live) return;
+    clearInterval(live.timer);
+    live = undefined;
+    screen.print(greeting());
+  }
+
+  function banner(): void {
+    const still = greeting();
+    if (!output.isTTY || !fits(still)) return screen.print(still);
+    const timer = setInterval(() => {
+      if (!live) return;
+      const next = greeting(++live.beat);
+      if (!fits(next)) return settle();
+      // Most beats nobody moves, so nothing is written.
+      if (next === live.shown) return;
+      live.shown = next;
+      screen.refresh();
+    }, 200);
+    timer.unref();
+    live = { beat: 0, shown: still, timer };
+    screen.refresh();
+  }
 
   async function drive(state: RunState): Promise<void> {
     const run = running!;
@@ -263,5 +293,6 @@ export async function shell(options: ShellOptions): Promise<void> {
   if (output.isTTY) screen.wipe();
   banner();
   await screen.closed;
+  clearInterval(live?.timer);
   await work;
 }

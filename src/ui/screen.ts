@@ -46,6 +46,8 @@ interface Menu {
 }
 
 export interface View {
+  /** Lines that stay at the top of the window while the input stays at the bottom. */
+  banner?: string[];
   /** Lines above the input, already painted and cut to the width. */
   status: string[];
   placeholder: string;
@@ -64,6 +66,8 @@ export interface ScreenOptions {
   commands: Command[];
   view: (width: number) => View;
   submit: (text: string) => void;
+  /** A key was pressed. */
+  touched?: () => void;
   /** Stops the running work. False when nothing is running. */
   interrupt: () => boolean;
 }
@@ -302,12 +306,14 @@ export class Screen {
     });
     const content = ["", ...status, ...(status.length ? [""] : []), edge(`╭${"─".repeat(size - 2)}╮`), ...boxed, edge(`╰${"─".repeat(size - 2)}╯`), ...below];
     // Blank rows push the input to the bottom until there is enough to fill the window.
-    const gap = output.rows ? Math.max(0, height - this.top - content.length) : 0;
-    if (output.rows) this.top = Math.max(0, Math.min(this.top, height - content.length));
-    const lines = [...Array<string>(gap).fill(""), ...content];
+    const banner = view.banner ?? [];
+    const taken = banner.length + content.length;
+    const gap = output.rows ? Math.max(0, height - this.top - taken) : 0;
+    if (output.rows) this.top = Math.max(0, Math.min(this.top, height - taken));
+    const lines = [...banner, ...Array<string>(gap).fill(""), ...content];
 
     this.widths = lines.map(width);
-    this.cursorRow = gap + 1 + status.length + (status.length ? 1 : 0) + 1 + (cursor.row - first);
+    this.cursorRow = banner.length + gap + 1 + status.length + (status.length ? 1 : 0) + 1 + (cursor.row - first);
     this.cursorCol = 4 + cursor.col;
     this.drawn = true;
     const up = lines.length - 1 - this.cursorRow;
@@ -373,6 +379,7 @@ export class Screen {
   }
 
   private onKey = (str: string | undefined, key: Key | undefined): void => {
+    this.options.touched?.();
     const name = key?.name ?? "";
     const previous = this.lastKey;
     this.lastKey = name;

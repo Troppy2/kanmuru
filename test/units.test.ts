@@ -12,6 +12,8 @@ import { DEFAULTS, merge, splitSpec } from "../src/config.ts";
 import { noPushEnv } from "../src/git.ts";
 import { parsePlan, parseReply, parseVerdict } from "../src/prompts.ts";
 import { isProtected } from "../src/runner.ts";
+import { painter } from "../src/ui/style.ts";
+import { welcome } from "../src/ui/views.ts";
 
 const request = { role: "work" as const, prompt: "p", cwd: ".", model: "haiku", timeoutMs: 1 };
 
@@ -117,4 +119,11 @@ test("effort reaches each harness in its own way", () => {
   assert.equal(withVariant("a/b", "high"), "a/b#high");
   assert.equal(withVariant("a/b#max", "high"), "a/b#max");
   assert.equal(withVariant("a/b"), "a/b");
+});
+
+test("the critters move without the welcome changing height", () => {
+  const info = { project: "x", lead: "claude:opus", workers: ["opencode:opencode/big-pickle"], reviewer: "claude:sonnet" };
+  const poses = Array.from({ length: 48 }, (_, beat) => welcome(info, 116, painter(false), false, beat));
+  assert.ok(new Set(poses).size > 2, "something moves");
+  assert.equal(new Set(poses.map((p) => p.split("\n").length)).size, 1);
 });

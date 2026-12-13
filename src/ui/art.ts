@@ -258,3 +258,6 @@ export const ART: Record<string, readonly string[]> = {
     "...k..k....k..k...",
   ],
 };
+
+/** Eyes shut, for a blink. */
+ART["kanmuru-blink"] = ART.kanmuru.map((row) => row.replaceAll("kW", "ff"));
