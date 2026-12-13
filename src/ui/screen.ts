@@ -1,5 +1,5 @@
 /**
- * Output scrolls above; a status area and the prompt stay pinned below it.
+ * Output scrolls above; a status area and the boxed input stay pinned below it.
  * The footer is erased and drawn again, so the terminal keeps normal scrollback.
  */
 import { emitKeypressEvents, type Key } from "node:readline";
@@ -235,7 +235,7 @@ export class Screen {
     const size = this.columns - 1;
     const height = output.rows || 30;
     const view = this.options.view(size);
-    const inner = size - 2;
+    const inner = size - 6;
 
     const typed: string[] = [""];
     let cursor = { row: 0, col: 0 };
@@ -273,7 +273,7 @@ export class Screen {
         const on = top + i === this.picked;
         const name = pad(fit(item.label, column), column);
         const hint = fit(item.hint, Math.max(0, size - column - 8));
-        below.push(`${on ? paint("blue", "  ❯ ", true) : "    "}${paint(on ? "blue" : "gray", name, on)}  ${paint("gray", hint)}`);
+        below.push(`${on ? paint("amber", "  ▸ ", true) : "    "}${paint(on ? "blue" : "gray", name, on)}  ${paint("gray", hint)}`);
       }
       const rest = found.length - top - listed.length;
       if (rest > 0) below.push(paint("gray", `    ${rest} more below (↓)`));
@@ -293,13 +293,14 @@ export class Screen {
 
     const shown = typed.slice(first, first + room);
     const status = view.status.slice(0, Math.max(0, height - shown.length - below.length - 5));
-    const tone = view.asking ? "amber" : "gray";
-    const rule = paint(tone, "─".repeat(size));
+    const tone = view.asking ? "amber" : "blue";
+    const edge = (text: string) => paint(tone, text);
     const boxed = shown.map((line, i) => {
-      const mark = first + i === 0 ? paint(tone, view.asking ? "? " : "> ", true) : "  ";
-      return `${mark}${this.text.length ? line : paint("gray", fit(clean(view.placeholder), inner))}`;
+      const mark = first + i === 0 ? paint(tone, view.asking ? "? " : "ϟ ", true) : "  ";
+      const body = this.text.length ? line : paint("gray", fit(clean(view.placeholder), inner));
+      return `${edge("│")} ${mark}${pad(body, inner)} ${edge("│")}`;
     });
-    const content = ["", ...status, ...(status.length ? [""] : []), rule, ...boxed, rule, ...below];
+    const content = ["", ...status, ...(status.length ? [""] : []), edge(`╭${"─".repeat(size - 2)}╮`), ...boxed, edge(`╰${"─".repeat(size - 2)}╯`), ...below];
     // Blank rows push the input to the bottom until there is enough to fill the window.
     const gap = output.rows ? Math.max(0, height - this.top - content.length) : 0;
     if (output.rows) this.top = Math.max(0, Math.min(this.top, height - content.length));
@@ -307,7 +308,7 @@ export class Screen {
 
     this.widths = lines.map(width);
     this.cursorRow = gap + 1 + status.length + (status.length ? 1 : 0) + 1 + (cursor.row - first);
-    this.cursorCol = 2 + cursor.col;
+    this.cursorCol = 4 + cursor.col;
     this.drawn = true;
     const up = lines.length - 1 - this.cursorRow;
     return `${lines.join("\n")}${up ? `${ESC}[${up}A` : ""}\r${ESC}[${this.cursorCol}C`;

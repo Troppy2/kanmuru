@@ -2,13 +2,13 @@
 import type { Tone } from "./style.ts";
 
 export const ICONS = {
-  plan: ["●", "blue"],
-  look: ["○", "blue"],
-  start: ["●", "gray"],
+  plan: ["◆", "blue"],
+  look: ["◇", "blue"],
+  start: ["»", "amber"],
   done: ["✓", "green"],
   fail: ["✗", "red"],
   ask: ["?", "amber"],
-  hand: ["◇", "violet"],
+  hand: ["¿", "violet"],
   chat: ["↳", "violet"],
   bounce: ["↻", "amber"],
   up: ["↑", "violet"],

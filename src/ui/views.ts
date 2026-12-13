@@ -2,13 +2,22 @@
 import { saved, scoreboard } from "../report.ts";
 import { addUsage, noUsage, totalTokens, type Role, type RunState, type Task, type TaskStatus } from "../types.ts";
 import { ICONS, type IconName } from "./icons.ts";
-import { artWidth, drawArt, mascotFor } from "./mascots.ts";
+import { artWidth, drawArt, drawPixels, mascotFor } from "./mascots.ts";
 import { bold, clean, fit, pad, width, wrap, type Paint, type Tone } from "./style.ts";
 import { verb } from "./voice.ts";
 
-/** Kanmuru's yellow, for the welcome box and the spinner. */
+/** Kanmuru's yellow. */
 const ACCENT: [number, number, number] = [233, 180, 76];
-const STARS = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
+/** Kanmuru's loader: a bolt at full tilt, flickering, with speed lines streaming off it. */
+export function zoom(frame: number, color: boolean): string[] {
+  const bolt = ["..zz", ".zz.", "..zz", ".z.."];
+  const rows = bolt.map((tip, y) => {
+    // The lines drift backwards, so the bolt looks like it is going forwards.
+    const lines = Array.from({ length: 7 }, (_, x) => (y && (x + frame * 2 + y * 3) % 7 < 3 ? (y === 2 ? "a" : "f") : "."));
+    return lines.join("") + (frame % 2 ? tip.replaceAll("z", "y") : tip);
+  });
+  return drawPixels(rows, color);
+}
 
 export const shortModel = (spec: string) => clean(spec.split(/[:/]/).at(-1)!).replace(/(-\d+b(-a\d+b)?|-free)$/i, "");
 export const tokensOf = (state: RunState) => totalTokens(state.calls.reduce((sum, c) => addUsage(sum, c.usage), noUsage()));
@@ -20,8 +29,6 @@ export const clock = (ms: number) => {
 
 /** A model's name in its creature's color. */
 const named = (paint: Paint, model: string, room = 40) => paint(mascotFor(model).rgb, fit(shortModel(model), room), true);
-
-const centered = (text: string, room: number) => `${" ".repeat(Math.max(0, Math.floor((room - width(text)) / 2)))}${text}`;
 
 /** A long path is cut at the front: the end is the part you know it by. */
 const tail = (text: string, room: number) => (text.length <= room ? text : `…${text.slice(1 - room)}`);
@@ -61,53 +68,52 @@ function crewOf(info: Welcome): Hire[] {
   }));
 }
 
-/** Creatures standing on the same floor with their names under them, or a list when narrow. */
-function lineup(crew: Hire[], room: number, paint: Paint, color: boolean): string[] {
-  const cell = Math.min(23, Math.floor(room / crew.length));
+/** The mascot and the crew standing on one floor, or a list when narrow. */
+function lineup(crew: Hire[], columns: number, paint: Paint, color: boolean): string[] {
+  const lead = 18;
+  const cell = Math.min(23, Math.floor((columns - 2 - lead) / crew.length));
   if (cell < 19) {
-    return crew.map((h) => `${named(paint, h.model, room - 2)}  ${paint("gray", fit([h.jobs, h.level].filter(Boolean).join(", "), Math.max(1, room - shortModel(h.model).length - 2)))}`);
+    return [
+      ...drawArt("kanmuru", color).map((line) => `  ${line}`),
+      "",
+      ...crew.map((h) => `  ${named(paint, h.model, columns - 4)}  ${paint("gray", fit([h.jobs, h.level].filter(Boolean).join(", "), Math.max(1, columns - shortModel(h.model).length - 6)))}`),
+    ];
   }
-  const art = crew.map((h) => {
-    const { art, rgb } = mascotFor(h.model);
-    const left = " ".repeat(Math.max(0, Math.floor((16 - artWidth(art)) / 2)));
-    return drawArt(art, color, false, rgb).map((line) => `${left}${line}`);
-  });
+  const art = [
+    drawArt("kanmuru", color),
+    ...crew.map((h) => {
+      const { art, rgb } = mascotFor(h.model);
+      const left = " ".repeat(Math.max(0, Math.floor((16 - artWidth(art)) / 2)));
+      return drawArt(art, color, false, rgb).map((line) => `${left}${line}`);
+    }),
+  ];
   const tall = Math.max(...art.map((a) => a.length));
-  const row = (parts: string[]) => parts.map((p) => pad(p, cell)).join("").trimEnd();
+  const row = (parts: string[]) => `  ${parts.map((p, i) => pad(p, i ? cell : lead)).join("")}`.trimEnd();
   const lines: string[] = [];
   for (let y = 0; y < tall; y++) lines.push(row(art.map((a) => a[y - (tall - a.length)] ?? "")));
-  lines.push(row(crew.map((h) => named(paint, h.model, cell - 1))));
-  lines.push(row(crew.map((h) => paint("gray", fit(h.jobs, cell - 1)))));
-  if (crew.some((h) => h.level)) lines.push(row(crew.map((h) => paint("gray", fit(h.level, cell - 1)))));
+  lines.push(`  ${paint("gray", "▔".repeat(lead + cell * crew.length - 2))}`);
+  lines.push(row([paint(ACCENT, "kanmuru", true), ...crew.map((h) => named(paint, h.model, cell - 1))]));
+  lines.push(row(["", ...crew.map((h) => paint("gray", fit(h.jobs, cell - 1)))]));
+  if (crew.some((h) => h.level)) lines.push(row(["", ...crew.map((h) => paint("gray", fit(h.level, cell - 1)))]));
   return lines;
 }
 
-/** The box you see on arrival: you, the mascot and the crew. */
+/** What you see on arrival: who is on the team and where they are working. */
 export function welcome(info: Welcome, columns: number, paint: Paint, color: boolean): string {
-  const size = Math.max(30, columns);
-  const wide = size >= 90;
-  const left = wide ? 30 : size - 4;
-  const right = wide ? size - left - 7 : left;
-  const art = drawArt("kanmuru", color).map((line) => `${" ".repeat(Math.floor((left - artWidth("kanmuru")) / 2))}${line}`);
-  const hello = ["", centered(bold(color, "Welcome back!"), left), "", ...art, "", centered(paint("gray", tail(clean(info.project), left)), left)];
-  const crew = [
-    paint(ACCENT, "Your crew", true),
-    ...lineup(crewOf(info), right, paint, color),
-    paint("gray", "─".repeat(right)),
-    ...(info.test ? [fit(`checks with ${clean(info.test)}`, right)] : []),
+  const room = Math.max(10, columns - 4);
+  const line = (text: string) => `  ${paint("gray", fit(text, room))}`;
+  return [
+    "",
+    `  ${paint(ACCENT, "ϟ kanmuru", true)}  ${paint("gray", fit("the boss plans, the critters type.", Math.max(1, room - 11)))}`,
+    "",
+    ...lineup(crewOf(info), columns, paint, color),
+    "",
+    line(tail(clean(info.project), room)),
+    ...(info.test ? [line(`checks with ${clean(info.test)}`)] : []),
     // A project can bring its own command, so show it before anything runs.
-    ...(info.setup ? [fit(`sets up with ${clean(info.setup)}`, right)] : []),
-    paint("gray", fit("/model swaps a critter, /effort sets how hard they think", right)),
-  ];
-
-  const edge = (text: string) => paint(ACCENT, text);
-  const title = ` Kanmuru · ${fit("the boss plans, the critters type.", size - 16)} `;
-  const top = `${edge("╭─")}${paint(ACCENT, title, true)}${edge(`${"─".repeat(Math.max(0, size - 3 - width(title)))}╮`)}`;
-  const inside = (text: string, room: number) => pad(text, room);
-  const rows = wide
-    ? Array.from({ length: Math.max(hello.length, crew.length) }, (_, i) => `${edge("│")} ${inside(hello[i] ?? "", left)} ${edge("│")} ${inside(crew[i] ?? "", right)} ${edge("│")}`)
-    : [...hello, "", ...crew].map((text) => `${edge("│")} ${inside(text, left)} ${edge("│")}`);
-  return [top, ...rows, edge(`╰${"─".repeat(size - 2)}╯`)].join("\n");
+    ...(info.setup ? [line(`sets up with ${clean(info.setup)}`)] : []),
+    line("/model swaps a critter, /effort sets how hard they think"),
+  ].join("\n");
 }
 
 /** Who is busy right now. */
@@ -127,48 +133,56 @@ export interface Stage {
   facts: string;
 }
 
-const BOXES: Record<TaskStatus, [string, Tone]> = {
-  queued: ["☐", "gray"],
-  working: ["▸", "amber"],
-  done: ["☒", "green"],
+const MARKS: Record<TaskStatus, [string, Tone]> = {
+  queued: ["·", "gray"],
+  working: ["»", "amber"],
+  done: ["✓", "green"],
   waiting: ["?", "amber"],
   failed: ["✗", "red"],
 };
 
-/** The live part above the input: one spinner line and the checklist. */
-export function stage(s: Stage, columns: number, paint: Paint): string[] {
+/** The live part above the input: the bolt, how far along, and the tasks. */
+export function stage(s: Stage, columns: number, paint: Paint, color: boolean): string[] {
   const lead = s.busy.find((b) => b.role === "work") ?? s.busy[0];
-  const word = lead ? verb(lead.role, s.elapsed) : "Shuffling";
-  const star = STARS[s.frame % STARS.length];
-  const head = `${paint(ACCENT, star, true)} ${paint(ACCENT, `${word}…`)} ${paint("gray", fit(`(${s.facts})`, Math.max(1, columns - word.length - 5)))}`;
-  const under = (i: number) => (i ? "     " : `  ${paint("gray", "⎿")}  `);
+  const word = `${lead ? verb(lead.role, s.elapsed) : "Shuffling"}…`;
+  const done = s.tasks.filter((t) => t.status === "done").length;
+  // One pip per task, up to a sensible width.
+  const pips = Math.min(10, s.tasks.length);
+  const full = pips ? Math.floor((done / s.tasks.length) * pips) : 0;
+  const bar = pips ? `${"▰".repeat(full)}${"▱".repeat(pips - full)} ${done}/${s.tasks.length}` : "";
+  const art = zoom(s.frame, color);
+  const head = [
+    `${art[0]}  ${paint(ACCENT, word, true)}${bar ? `  ${paint("green", bar)}` : ""}`,
+    `${art[1]}  ${paint("gray", fit(s.facts, Math.max(1, columns - 13)))}`,
+  ];
+  const under = " ".repeat(13);
   if (!s.tasks.length) {
     const what = lead ? `${shortModel(lead.model)} is on the plan` : "getting ready";
-    return [head, `${under(0)}${paint("gray", fit(what, columns - 6))}`];
+    return [...head, `${under}${paint("gray", fit(what, columns - 14))}`];
   }
   // Keep the unfinished part in view when the list is long.
   const room = 6;
   const open = s.tasks.findIndex((t) => t.status !== "done");
   const first = Math.max(0, Math.min(open < 0 ? s.tasks.length : open, s.tasks.length - room));
-  const rows = s.tasks.slice(first, first + room).map((t, i) => {
-    const [box, tone] = BOXES[t.status];
+  const rows = s.tasks.slice(first, first + room).map((t) => {
+    const [mark, tone] = MARKS[t.status];
     const who = t.status === "working" ? shortModel(t.model) : "";
-    const title = fit(clean(t.title), Math.max(8, columns - 10 - (who ? who.length + 2 : 0)));
-    const line = t.status === "done" ? paint("gray", title) : bold(t.status === "working", title);
-    return `${under(i)}${paint(tone, box, true)} ${line}${who ? `  ${named(paint, t.model)}` : ""}`;
+    const title = fit(clean(t.title), Math.max(8, columns - 17 - (who ? who.length + 2 : 0)));
+    const text = t.status === "done" ? paint("gray", title) : bold(t.status === "working", title);
+    return `${under}${paint(tone, mark, true)} ${text}${who ? `  ${named(paint, t.model)}` : ""}`;
   });
   const hidden = s.tasks.length - rows.length;
-  return [head, ...rows, ...(hidden > 0 ? [`     ${paint("gray", `and ${hidden} more`)}`] : [])];
+  return [...head, ...rows, ...(hidden > 0 ? [`${under}${paint("gray", `and ${hidden} more`)}`] : [])];
 }
 
-/** A marked line, with any detail hanging under it. */
+/** A marked line, with any detail beside a bar under it. */
 function block(columns: number, paint: Paint, icon: IconName, title: string, detail?: string): string {
   const [glyph, tone] = ICONS[icon];
   const head = wrap(clean(title), columns - 4).map((line, i) => `${i ? " " : paint(tone, glyph, true)} ${line}`);
   const under = detail
-    ? wrap(clean(detail).trim(), columns - 7)
+    ? wrap(clean(detail).trim(), columns - 5)
         .slice(0, 8)
-        .map((line, i) => `  ${paint("gray", `${i ? "   " : "⎿  "}${line}`)}`)
+        .map((line) => `${paint(tone, "│")} ${paint("gray", line)}`)
     : [];
   return ["", ...head, ...under].join("\n");
 }
@@ -176,14 +190,14 @@ function block(columns: number, paint: Paint, icon: IconName, title: string, det
 /** What you typed. */
 export const said = (columns: number, paint: Paint, text: string) =>
   `\n${wrap(clean(text), columns - 4)
-    .map((line, i) => paint("gray", `${i ? " " : ">"} ${line}`))
+    .map((line, i) => `${i ? " " : paint(ACCENT, "ϟ", true)} ${bold(true, line)}`)
     .join("\n")}`;
 
 /** What a command answered, or a marked line when it is news. */
 export function note(columns: number, paint: Paint, text: string, icon?: IconName): string {
   if (icon) return block(columns, paint, icon, text);
-  return wrap(clean(text), columns - 6)
-    .map((line, i) => `  ${i ? "  " : paint("gray", "⎿ ")} ${line}`.trimEnd())
+  return wrap(clean(text), columns - 5)
+    .map((line) => `${paint("gray", "┊")} ${line}`.trimEnd())
     .join("\n");
 }
 
@@ -194,9 +208,9 @@ export function event(line: string, columns: number, paint: Paint, task: (id: nu
   const tell = (icon: IconName, title: string, detail?: string) => block(columns, paint, icon, title, detail);
   const about = (id: string) => {
     const found = task(Number(id));
-    return found ? `${shortModel(found.model)} · ${found.title}` : `#${id}`;
+    return found ? `${shortModel(found.model)}: ${found.title}` : `#${id}`;
   };
-  const quiet = (text: string) => `  ${paint("gray", `⎿  ${fit(clean(text), columns - 7)}`)}`;
+  const quiet = (text: string) => `  ${paint("gray", fit(clean(text), columns - 4))}`;
   let m: RegExpMatchArray | null;
   if ((m = line.match(/^planning with (.*)/))) return tell("plan", `${shortModel(m[1])} is putting on the thinking cap`);
   if ((m = line.match(/^reading your open GitHub issues/))) return tell("look", "Peeking at your GitHub issues");
@@ -225,7 +239,7 @@ export function summary(state: RunState, columns: number, paint: Paint, ms?: num
   if (state.answer) {
     const boss = state.calls.find((c) => c.role === "plan")?.model;
     const lines = wrap(clean(state.answer), columns - 3).map((line) => `  ${line}`);
-    const title = `${paint("blue", "●", true)} ${boss ? named(paint, boss) : "the boss"} says ${paint("gray", `(${spent.join(" · ")})`)}`;
+    const title = `${paint("blue", "◆", true)} ${boss ? named(paint, boss) : "the boss"} says  ${paint("gray", spent.join(", "))}`;
     return ["", title, ...lines, ...table(state, columns, paint)].join("\n");
   }
   const done = state.tasks.filter((t) => t.status === "done").length;
@@ -233,12 +247,12 @@ export function summary(state: RunState, columns: number, paint: Paint, ms?: num
   const good = state.status === "finished" && done === state.tasks.length;
   const title = good ? "Nailed it." : state.status === "stopped" ? "Stopped." : state.status === "finished" ? "Almost. Needs you." : "Still zooming.";
   const totals = [`${done} of ${state.tasks.length} done`, ...spent, `$${cost.toFixed(3)}`, `saved $${Math.max(0, saved(state).usd).toFixed(3)}`];
-  const out = [block(columns, paint, good ? "done" : state.status === "running" ? "plan" : "ask", title, totals.join(" · "))];
+  const out = [block(columns, paint, good ? "done" : state.status === "running" ? "plan" : "ask", title, totals.join(", "))];
   if (state.stopReason) out.push(paint("gray", `     ${fit(clean(state.stopReason), columns - 6)}`));
   if (!good || listAll) {
     for (const t of state.tasks) {
-      const [box, tone] = BOXES[t.status];
-      out.push(`     ${paint(tone, box, true)} ${fit(`${t.id}. ${clean(t.title)}`, columns - 8)}`);
+      const [mark, tone] = MARKS[t.status];
+      out.push(`     ${paint(tone, mark, true)} ${fit(`${t.id}. ${clean(t.title)}`, columns - 8)}`);
       const detail = t.status === "waiting" || t.status === "failed" ? t.question : "";
       if (detail) out.push(...wrap(clean(detail).trim().slice(0, 600), columns - 10).slice(0, 8).map((line) => `       ${paint("gray", line)}`));
     }

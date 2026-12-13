@@ -2,10 +2,10 @@
 import type { Role } from "../types.ts";
 
 const VERBS: Record<Role, string[]> = {
-  plan: ["Noodling", "Scheming", "Galaxy-braining", "Snooping around", "Doodling a master plan"],
-  work: ["Yoinking", "Tinkering", "Bonking keys", "Wrangling code", "Cooking", "Zooming", "Scribbling"],
+  plan: ["Galaxy-braining", "Snooping around", "Plotting a little heist", "Doodling the master plan", "Herding thoughts"],
+  work: ["Yoinking", "Bonking keys", "Zooming", "Paw-typing", "Goblin-coding", "Speedrunning", "Button-mashing"],
   review: ["Squinting", "Nitpicking", "Side-eyeing", "Sniffing for bugs", "Judging politely"],
-  advise: ["Pondering", "Stroking chin", "Consulting the vibes"],
+  advise: ["Stroking chin", "Consulting the vibes", "Phoning a friend"],
 };
 
 /** `seat` keeps two creatures side by side from saying the same thing. */

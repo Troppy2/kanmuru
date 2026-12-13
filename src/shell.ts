@@ -67,8 +67,8 @@ export async function shell(options: ShellOptions): Promise<void> {
     const elapsed = Date.now() - running.since;
     const tasks = state?.tasks ?? [];
     const waiting = tasks.find((t) => t.status === "waiting");
-    const facts = [clock(elapsed), `${thousands(state ? tokensOf(state) : 0)} tokens`, running.stop ? "stopping..." : "esc to interrupt"];
-    const rows = stage({ busy: [...busy], tasks, elapsed, frame, facts: facts.join(" · ") }, width, paint);
+    const facts = [clock(elapsed), `${thousands(state ? tokensOf(state) : 0)} tokens`, running.stop ? "stopping..." : "esc stops"];
+    const rows = stage({ busy: [...busy], tasks, elapsed, frame, facts: facts.join(", ") }, width, paint, color);
     return {
       status: rows,
       placeholder: waiting ? `/answer ${waiting.id} your answer` : "/status, /answer or /stop",
