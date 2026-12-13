@@ -1,13 +1,14 @@
 # Kanmuru
 
-Claude leads, smaller models do the work. You give a goal and read a report.
+A terminal crew of coding agents. Claude plans and reviews, smaller models type, and you
+watch little pixel critters do it.
 
 ```
 you -> lead (Claude) splits the goal into tasks
        runner (plain code) hands them to workers, up to 3 at once
        each worker edits files in its own git worktree
        runner runs your tests
-       lead reviews the diff
+       reviewer (Claude) reads the diff
        approved work lands on a kanmuru/<run> branch
 ```
 
@@ -15,7 +16,7 @@ Your checkout is not touched and nothing is pushed.
 
 ## Setup
 
-Needs Node 23.6+, git, Claude Code, and OpenCode.
+Needs Node 24.2+, git, Claude Code, and OpenCode.
 
 ```
 npm install
@@ -25,13 +26,52 @@ npm test          # uses a fake model, costs nothing
 
 ## Use
 
-Type `kanmuru` inside a git project to open a session. Type what you want done, watch
-the tasks, and type `/` for the command menu (`/status`, `/answer`, `/diff`, `/take`,
-`/stop`). A grey suggestion shows what can come next: Tab or Right takes it, Up and Down
-pick from the list. Esc stops a run. The same things work as one-off
-commands:
+```
+cd your-project     # a git project with at least one commit
+kanmuru
+```
 
-Run from inside a git project that has at least one commit.
+Type what you want done and press Enter. If Kanmuru cannot tell how to test the project,
+it asks first: type a command, or press Enter for no tests.
+
+| In a session | What it does |
+|---|---|
+| `/status` | what each task is doing |
+| `/answer 2 use the second option` | reply to a task that is waiting |
+| `/stop` or Esc | stop the run |
+| `/resume` | carry on the last run |
+| `/diff`, `/take` | see the changed files, then merge them into your branch |
+| `/report`, `/usage` | the last run, or tokens and cost across all runs |
+| `/model`, `/models`, `/effort` | who does what, and how hard they think |
+| `/test`, `/notest`, `/setup` | how to check the work |
+| `/skill`, `/mcp`, `/config` | skills, MCP servers, settings |
+| `/clear`, `/exit` | clear the screen, leave |
+
+Type `/` for the menu. A grey suggestion shows what can come next: Tab or Right takes it,
+and Up and Down pick from the list or recall what you typed. Ctrl+C twice also leaves.
+
+## The screen
+
+The welcome screen shows your crew: Kanmuru's bolt critter and one creature per model, with
+its job (boss, typist or critic). They hop around until you press a key.
+
+While a run is going, a lightning bolt zooms above the input with a silly verb, a progress
+bar, the time and tokens, and the task list:
+
+| Mark | Meaning |
+|---|---|
+| `»` | being typed, with the model's name |
+| `✓` | done, reviewed and merged |
+| `·` | waiting its turn |
+| `?` | needs your answer |
+| `✗` | failed |
+
+A model always gets the same creature: Opus a heap king, Sonnet an owl, Haiku a chick,
+Big Pickle a toad, DeepSeek a jellyfish, Nemotron a moth. Other models get one of the spares.
+
+## One-off commands
+
+Everything works without a session too:
 
 ```
 kanmuru run "add a slugify function with tests" --test "node --test"
@@ -67,6 +107,8 @@ and commit messages are written by the runner under your own git name.
 
 ## Models
 
+In a session use `/model`. From the shell:
+
 ```
 kanmuru model                            # which model does what
 kanmuru model lead claude:sonnet         # also: reviewer, escalation, fallback
@@ -86,6 +128,7 @@ your own OpenCode config are copied to the workers.
 /effort lead high        how hard the lead thinks
 /effort workers low      the same for workers, reviewer, escalation or fallback
 /effort all default      back to each model's own default
+kanmuru effort lead high the same from the shell
 ```
 
 Levels are low, medium, high, xhigh and max. Claude models get them as Claude Code's `--effort`.
