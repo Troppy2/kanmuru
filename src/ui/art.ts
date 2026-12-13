@@ -17,6 +17,21 @@ export const ART: Record<string, readonly string[]> = {
     "..ffffffffff..",
     "...aa....aa...",
   ],
+  // Kanmuru's perked-ear animation frame
+  "kanmuru-perked": [
+    ".....zz......",
+    ".....zz......",
+    "....zzzz......",
+    "......zz......",
+    "..aa..z...aa..",
+    "..affffffffa..",
+    ".ffffffffffff.",
+    ".ffkWffffkWff.",
+    ".ffkkffffkkff.",
+    ".fpfffkkfffpf.",
+    "..ffffffffff..",
+    "...aa....aa...",
+  ],
   "heap-king": [
     "......y.y.y.......",
     "......yyyyy.......",
