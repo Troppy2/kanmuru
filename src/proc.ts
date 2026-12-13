@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 
 /**
  * Where a program lives, from the absolute folders on PATH. Windows otherwise looks in
@@ -14,6 +14,18 @@ export function onPath(name: string, path = process.env.PATH ?? ""): string | un
     .filter((dir) => isAbsolute(dir))
     .map((dir) => join(dir, file))
     .find((full) => existsSync(full));
+}
+
+/**
+ * cmd.exe reads its arguments a second time, so an "&" in a prompt would start a
+ * command. npm's wrappers only start a script with node, so do that directly.
+ * Anything else runs through cmd only when no argument can be misread.
+ */
+export function fromCmd(program: string, args: string[]): { program: string; args: string[] } | undefined {
+  const script = /"%(?:~dp0|dp0%)\\?([^"\r\n]+\.[cm]?js)"\s+%\*/i.exec(existsSync(program) ? readFileSync(program, "utf8") : "")?.[1];
+  if (script) return { program: process.execPath, args: [join(dirname(program), script), ...args] };
+  if (args.some((arg) => /["&|<>^%!\r\n]/.test(arg))) return undefined;
+  return { program: "cmd", args: ["/d", "/c", program, ...args] };
 }
 
 export interface ProcResult {
@@ -71,14 +83,15 @@ export function runProcess(command: string, args: string[], options: ProcOptions
       if (!found) return resolve({ code: null, stdout: "", stderr: `${command} was not found on PATH`, timedOut: false });
       program = found;
     }
-    // On Windows, .ps1 scripts need to be run via powershell, .cmd via cmd
+    // Windows cannot start a script by itself.
     if (process.platform === "win32" && program.endsWith(".ps1")) {
       processArgs = ["-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", program, ...args];
       program = "powershell";
     }
-    if (process.platform === "win32" && program.endsWith(".cmd")) {
-      processArgs = ["/c", program, ...args];
-      program = "cmd";
+    if (process.platform === "win32" && /\.(cmd|bat)$/i.test(program)) {
+      const safe = fromCmd(program, args);
+      if (!safe) return resolve({ code: null, stdout: "", stderr: `Refused: ${program} would let an argument run as a command.`, timedOut: false });
+      ({ program, args: processArgs } = safe);
     }
     const child = spawn(program, processArgs, {
       cwd: options.cwd,

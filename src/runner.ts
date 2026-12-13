@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { attributionIn, cleanTitle } from "./attribution.ts";
-import { splitSpec, isDestructive, type Config } from "./config.ts";
+import { splitSpec, isReadOnly, type Config } from "./config.ts";
 import type { Feed } from "./feed.ts";
 import * as git from "./git.ts";
 import { runProcess } from "./proc.ts";
@@ -175,7 +175,7 @@ class Run {
       const effort = this.effortFor(role, spec, task);
       const { callMinutes, idleMinutes } = this.config.limits;
       // A shell starts only in a copy: a worker's, or the lead's once there is one.
-      const shell = (this.config.shell === "allow" || this.config.shell === "dangerous") && (role === "work" || (role === "plan" && cwd !== this.state.repo));
+      const shell = this.config.shell === "allow" && (role === "work" || (role === "plan" && cwd !== this.state.repo));
       const mcp = !this.state.guarded && (role === "work" || role === "plan");
       result = await adapter.run({ role, prompt, cwd, shell, mcp, model, sessionId, effort, timeoutMs: callMinutes * 60_000, idleMs: idleMinutes * 60_000, signal: abort.signal, onEvent: seat?.event });
     } catch (error) {
@@ -446,7 +446,7 @@ Reply with exactly: SMALL or BIG. Nothing else.`;
         this.log("this folder is too big to copy, so the lead can read it but not run commands");
       }
     }
-    const commands = (this.config.shell === "allow" || this.config.shell === "dangerous") && this.planDir() !== this.state.repo;
+    const commands = this.config.shell === "allow" && this.planDir() !== this.state.repo;
     if (existsSync(integrationDir(this.state.id))) installSkills(this.skills, integrationDir(this.state.id));
     let prompt = prompts.planPrompt(this.state.goal, limits.tasks, test, skillList(this.skills), facts, shared, commands) + (this.state.kind === "debug" ? prompts.DEBUG_PLAN : "") + this.pinned("lead");
     if (!this.state.guarded) prompt += prompts.mcpLine(Object.keys(this.config.mcp));
@@ -511,7 +511,7 @@ Reply with exactly: SMALL or BIG. Nothing else.`;
     const stop = this.limitReached();
     if (stop) return this.halt(stop);
     this.log(`loop round ${loop.round}: checking whether the goal is met`);
-    const result = await this.lead(prompts.loopPrompt(state.goal, state.tasks, this.config.limits.tasks, this.config.test, this.config.shell === "allow" || this.config.shell === "dangerous") + this.pinned("lead"));
+    const result = await this.lead(prompts.loopPrompt(state.goal, state.tasks, this.config.limits.tasks, this.config.test, this.config.shell === "allow") + this.pinned("lead"));
     if (!result.ok) return this.halt(`checking the goal failed: ${result.error}`);
     const met = /(?:^|\n)[ \t*]*DONE:\**[ \t]*([\s\S]*)/.exec(result.text);
     if (met && !result.text.includes('"instructions"')) {
@@ -735,9 +735,9 @@ Reply with exactly: SMALL or BIG. Nothing else.`;
           continue;
         }
         if (config.shell === "ask" || config.shell === "dangerous") {
-          // Dangerous mode: run non-destructive commands freely, ask only about destructive ones.
-          const destructive = reply.shell.filter((c) => config.shell === "dangerous" ? isDestructive(c) : true);
-          const free = config.shell === "dangerous" ? reply.shell.filter((c) => !isDestructive(c)) : [];
+          // Dangerous mode: read-only commands run, everything else waits for you.
+          const destructive = reply.shell.filter((c) => config.shell === "dangerous" ? !isReadOnly(c) : true);
+          const free = config.shell === "dangerous" ? reply.shell.filter((c) => isReadOnly(c)) : [];
           if (free.length) {
             prompt = prompts.followUp(await this.commands(free, dir), this.drain(task));
             if (!destructive.length) continue;

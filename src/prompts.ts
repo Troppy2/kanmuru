@@ -33,14 +33,14 @@ Otherwise reply with JSON only:
 const inbox = (messages: Message[]) =>
   messages.length ? `\n\nMessages for you:\n${messages.map((m) => `- from ${m.from}: ${m.text}`).join("\n")}` : "";
 
-export function workPrompt(task: Task, team: Task[], messages: Message[], shell: "ask" | "allow" | "deny", refs: string[] = []): string {
+export function workPrompt(task: Task, team: Task[], messages: Message[], shell: "ask" | "allow" | "deny" | "dangerous", refs: string[] = []): string {
   const others = team.filter((t) => t.id !== task.id && t.status !== "done").map((t) => `${t.id}: ${t.title}`);
   const shellLine =
     shell === "deny"
       ? "You cannot run commands: the tests run after you finish."
       : shell === "allow"
       ? "You have a shell tool: use it to search and to run commands. Never push, and change nothing outside this folder."
-      : `You can ask to run a command (${shellName}) with a line like \`SHELL: git log --oneline -5\`. The user is asked before each one.`;
+      : `You can ask to run a command (${shellName}) with a line like \`SHELL: git log --oneline -5\`. Simple read-only ones may run at once; the user is asked before others.`;
   return `Task ${task.id}: ${task.title}
 
 ${task.instructions}

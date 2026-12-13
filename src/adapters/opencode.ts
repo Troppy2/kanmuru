@@ -70,7 +70,7 @@ export function opencodeConfig(config: Config, inherited: Record<string, unknown
         : { type: "local", command: server.command, environment: server.env, codemode: false },
     ]),
   );
-  const shell = config.shell === "allow" || config.shell === "dangerous" ? [rule("shell", "allow")] : [];
+  const shell = config.shell === "allow" ? [rule("shell", "allow")] : [];
   const edits = [...read, rule("edit", "allow")];
   return {
     $schema: "https://opencode.ai/config.json",

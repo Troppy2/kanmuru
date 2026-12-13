@@ -1,4 +1,4 @@
-import { readdirSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, readdirSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { allSkills, within } from "./skills.ts";
@@ -141,7 +141,7 @@ export function merge(base: Config, over: Record<string, unknown>): Config {
  * Settings that name programs, commands, servers or folders. A cloned project must
  * not be able to choose those.
  */
-const YOURS_ONLY = ["test", "setup", "opencodePath", "mcp", "providers", "inheritProviders", "shell"];
+const YOURS_ONLY = ["test", "setup", "opencodePath", "antigravityPath", "geminiPath", "groqPath", "openrouterPath", "mcp", "providers", "inheritProviders", "shell", "freeOnly", "freeProviders", "freeFallback"];
 
 function projectFile(repo: string): Record<string, unknown> {
   const folder = join(repo, ".kanmuru", "settings.json");
@@ -217,7 +217,8 @@ export function editGlobalConfig(edit: (stored: Record<string, unknown>) => void
   const stored = readJson(globalConfigPath());
   edit(stored);
   mkdirSync(home(), { recursive: true });
-  writeFileSync(globalConfigPath(), `${JSON.stringify(stored, null, 2)}\n`);
+  writeFileSync(globalConfigPath(), `${JSON.stringify(stored, null, 2)}\n`, { mode: 0o600 });
+  chmodSync(globalConfigPath(), 0o600);
 }
 
 /** Secret patterns that should never be shown to the user. */
@@ -334,38 +335,22 @@ export function validateConfig(config: Config): void {
   }
 }
 
-/** Commands that change or destroy files: dangerous mode asks about these, allow mode runs them freely. */
-export function isDestructive(command: string): boolean {
-  const first = command.trim().split(/\s+/)[0].toLowerCase();
-  const destructive = new Set([
-    "rm", "rmdir", "del", "erase",
-    "mv", "move",
-    "cp", "copy",
-    "dd",
-    "mkfs", "format",
-    "chmod", "chown", "chgrp",
-    "git", "npm", "pip", "yarn", "cargo",
-    "sudo", "su",
-    "shutdown", "reboot", "halt",
-    "kill", "killall", "pkill", "taskkill",
-  ]);
-  if (!destructive.has(first)) return false;
-
-  // Git sub-commands that are safe reads.
-  if (first === "git") {
-    const rest = command.trim().split(/\s+/).slice(1);
-    const gitRead = new Set(["status", "log", "diff", "show", "branch", "remote", "config", "help", "version"]);
-    if (rest.length && gitRead.has(rest[0].toLowerCase())) return false;
-    return true;
-  }
-  // Package manager installs are safe enough; uninstalls are destructive.
-  if (first === "npm" || first === "yarn" || first === "cargo") {
-    const rest = command.trim().split(/\s+/).slice(1);
-    const safe = new Set(["install", "ci", "list", "outdated", "audit", "build", "run", "test", "version"]);
-    if (rest.length && safe.has(rest[0].toLowerCase())) return false;
-    return true;
-  }
-  return true;
+/**
+ * Whether "dangerous" mode may run a command without asking. Models can write to the
+ * folder, so only commands that cannot be swapped for a file in it are listed: on
+ * Windows cmd's own (it looks in the folder before PATH), elsewhere the basic readers.
+ * Git is left out because settings in the folder can make it start programs.
+ */
+export function isReadOnly(command: string, platform: string = process.platform): boolean {
+  const windows = platform === "win32";
+  // Nothing that chains, redirects, expands or matches by pattern.
+  if (/[;&|<>`$()^%!*?\[\]{}~\r\n]/.test(command)) return false;
+  // sh reads "\\." as ".", which would get a path past the checks below.
+  if (!windows && command.includes("\\")) return false;
+  // Quotes are dropped first, so they cannot hide a path.
+  const [program, ...args] = command.replace(/["']/g, "").trim().split(/\s+/);
+  const outside = (arg: string) => /\.\.|\.env|[A-Za-z]:|^[\\/]|=[\\/]/i.test(arg);
+  return (windows ? ["dir", "type"] : ["ls", "pwd", "cat", "head", "tail", "wc"]).includes(program) && !args.some(outside);
 }
 
 /** "opencode:ollama/x:cloud" -> ["opencode", "ollama/x:cloud"] */

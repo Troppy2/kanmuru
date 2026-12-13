@@ -10,7 +10,7 @@ const READ_TOOLS = "Read,Grep,Glob";
 const WORK_TOOLS = "Read,Edit,Write,Grep,Glob";
 
 /** A real shell, when you allow it and the caller put this model in a copy. */
-export const hasShell = (request: AgentRequest, config: Config) => (config.shell === "allow" || config.shell === "dangerous") && request.shell === true;
+export const hasShell = (request: AgentRequest, config: Config) => config.shell === "allow" && request.shell === true;
 
 export function claudeArgs(request: AgentRequest, config: Config, mcpFile?: string): string[] {
   const work = request.role === "work";

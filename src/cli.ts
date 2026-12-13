@@ -371,7 +371,7 @@ export async function main(argv: string[], out: Say = (line) => console.log(line
         throw new Error('Use: kanmuru shell <ask|allow|dangerous|deny>');
       }
       editGlobalConfig((stored) => (stored.shell = a));
-      return say(`Workers may ${a === "ask" ? "ask before running" : a === "allow" ? "run without asking" : a === "dangerous" ? "run freely, ask only on destructive commands" : "not run"} shell commands.`);
+      return say(`Workers may ${a === "ask" ? "ask before running" : a === "allow" ? "run without asking" : a === "dangerous" ? "run read-only commands, and ask about everything else" : "not run"} shell commands.`);
     }
     case "init": {
       const made = initProject(await project(path));

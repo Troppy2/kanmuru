@@ -201,7 +201,7 @@ The lead and workers get only the servers you add here, and use them without ask
 | `deny` (default) | no commands |
 | `ask` | a worker asks for a command, and you approve that one |
 | `allow` | the lead and workers run commands without asking |
-| `dangerous` | meant to ask only before destructive commands. **Do not rely on this:** models also get a shell of their own that is not checked, so treat it like `allow` |
+| `dangerous` | plain file reads inside the folder (`dir` and `type` on Windows, `ls` and `cat` elsewhere) run on their own. Every other command asks you first. Models get no shell of their own |
 
 A shell can reach anything your account can.
 
