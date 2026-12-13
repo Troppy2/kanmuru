@@ -57,10 +57,12 @@ export function opencodeConfig(config: Config, inherited: Record<string, unknown
         : { type: "local", command: server.command, environment: server.env },
     ]),
   );
+  const shell = config.shell === "allow" ? [rule("shell", "allow")] : [];
   return {
     $schema: "https://opencode.ai/config.json",
     agents: {
-      kanmuru: { mode: "primary", description: "Kanmuru worker.", permissions: [...read, rule("edit", "allow"), ...mcpRules] },
+      kanmuru: { mode: "primary", description: "Kanmuru worker.", permissions: [...read, rule("edit", "allow"), ...shell, ...mcpRules] },
+      "kanmuru-lead": { mode: "primary", description: "Kanmuru lead.", permissions: [...read, ...shell] },
       "kanmuru-read": { mode: "primary", description: "Kanmuru reader.", permissions: read },
     },
     // OpenCode's management tools (remove a worktree, move a session) count as
@@ -175,7 +177,7 @@ export function opencodeAdapter(config: Config): Adapter {
       // --standalone: the background service would ignore this environment.
       const send = async (model: string) => {
         const args = ["run", "--standalone", "--format", "json", "--model", model];
-        args.push("--agent", request.role === "work" ? "kanmuru" : "kanmuru-read");
+        args.push("--agent", request.role === "work" ? "kanmuru" : request.role === "plan" && request.shell ? "kanmuru-lead" : "kanmuru-read");
         if (request.sessionId) args.push("--session", request.sessionId);
         const result = await runProcess(program, args, {
           cwd: request.cwd,

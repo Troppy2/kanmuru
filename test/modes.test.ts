@@ -6,13 +6,15 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
-import { claudeReader, parseClaude } from "../src/adapters/claude.ts";
+import { claudeArgs, claudeReader, parseClaude } from "../src/adapters/claude.ts";
+import { opencodeConfig } from "../src/adapters/opencode.ts";
 import { DEFAULTS, loadConfig, merge, type Config } from "../src/config.ts";
+import { lookCopy } from "../src/direct.ts";
 import { Feed } from "../src/feed.ts";
 import { git } from "../src/git.ts";
 import { interview, parseInterview, saveSpec } from "../src/interview.ts";
 import { runProcess } from "../src/proc.ts";
-import { parseReads, refuse } from "../src/refs.ts";
+import { grantReads, parseReads, refuse } from "../src/refs.ts";
 import { createRun, execute, integrationDir, taskDir, type Deps } from "../src/runner.ts";
 import { listFiles } from "../src/shadow.ts";
 import { shell } from "../src/shell.ts";
@@ -387,4 +389,116 @@ test("a lead's full paths become relative, so a worker stays in its copy", async
   });
   const prompt = requests.find((r) => r.role === "work")!.prompt;
   assert.ok(prompt.includes(`Edit a.txt and b.txt inside . only. Leave ${repo}2 alone.`), prompt);
+});
+
+test("with a shell allowed, the lead works in a copy and what it leaves there is dropped", async () => {
+  const repo = folder();
+  writeFileSync(join(repo, "keep.txt"), "mine");
+  const { state, requests } = await run(
+    repo,
+    (request) => {
+      if (request.role === "plan") {
+        writeFileSync(join(request.cwd, "scratch.txt"), "lead was here");
+        writeFileSync(join(request.cwd, "keep.txt"), "changed by the lead");
+        return ONE;
+      }
+      if (request.role === "review") return "APPROVE";
+      writeFileSync(join(request.cwd, "a.txt"), "a");
+      return "done";
+    },
+    config({ shell: "allow" }),
+  );
+  assert.equal(state.tasks[0].status, "done");
+  assert.notEqual(requests[0].cwd, repo);
+  assert.deepEqual(requests.map((r) => [r.role, r.shell]), [["plan", true], ["work", true], ["review", false]]);
+  assert.equal(readFileSync(join(repo, "keep.txt"), "utf8"), "mine");
+  assert.equal(existsSync(join(repo, "scratch.txt")), false);
+  assert.equal(existsSync(join(integrationDir(state.id), "scratch.txt")), false);
+});
+
+test("only an allowed shell in a copy becomes a real shell tool", () => {
+  const request = { role: "work", prompt: "", cwd: ".", model: "haiku", timeoutMs: 1, shell: true } as AgentRequest;
+  const args = (over: Partial<AgentRequest>, mode: string) => claudeArgs({ ...request, ...over }, config({ shell: mode })).join(" ");
+  assert.match(args({}, "allow"), /--allowedTools Bash/);
+  assert.match(args({ role: "plan" }, "allow"), /Read,Grep,Glob,Bash/);
+  assert.doesNotMatch(args({}, "ask"), /Bash/);
+  assert.doesNotMatch(args({ shell: false }, "allow"), /Bash/);
+  const agents = opencodeConfig(config({ shell: "allow" })).agents;
+  const may = (name: keyof typeof agents) => agents[name].permissions.some((p) => p.action === "shell" && p.effect === "allow");
+  assert.deepEqual([may("kanmuru"), may("kanmuru-lead"), may("kanmuru-read")], [true, true, false]);
+});
+
+test("a missing folder points to the nearest one, and a huge one gives only names", async () => {
+  const outside = folder("big");
+  mkdirSync(join(outside, "Sprout", ".claude"), { recursive: true });
+  for (let i = 0; i < 501; i++) writeFileSync(join(outside, `${i}.txt`), "x");
+  const shared: string[] = [];
+  const g = { permit: async () => true, into: () => folder(), shared: (path: string) => void shared.push(path) };
+  const missing = await grantReads([join(outside, "Sprout", ".sprout")], g);
+  assert.match(missing, /does not exist\. The nearest folder that does is/);
+  const names = await grantReads([outside], g);
+  assert.match(names, /Sprout\/\.claude\//);
+  assert.deepEqual(shared, []);
+});
+
+test("the planner's copy leaves ignored and secret files out, and notices your folder moving", async () => {
+  const repo = folder();
+  execFileSync("git", ["init", "-q"], { cwd: repo });
+  writeFileSync(join(repo, ".gitignore"), "build/\n");
+  mkdirSync(join(repo, "build"));
+  writeFileSync(join(repo, "build", "out.js"), "built");
+  writeFileSync(join(repo, ".env"), "KEY=1");
+  writeFileSync(join(repo, "a.txt"), "not committed yet");
+  const look = (await lookCopy(repo, "look-test"))!;
+  assert.equal(readFileSync(join(look.dir, "a.txt"), "utf8"), "not committed yet");
+  assert.equal(existsSync(join(look.dir, ".env")), false);
+  assert.equal(existsSync(join(look.dir, "build")), false);
+  assert.equal(await look.changed(), false);
+  writeFileSync(join(repo, "a.txt"), "moved");
+  assert.equal(await look.changed(), true);
+});
+
+test("the interview can read outside and can just answer", async () => {
+  const turns: string[] = [];
+  const made = await interview({
+    goal: "what is in sprout?",
+    ask: async (prompt) => (turns.push(prompt), reply(turns.length === 1 ? "READ: C:\\somewhere\\Sprout" : "ANSWER: it has a .claude folder")),
+    question: async () => undefined,
+    grant: async (paths) => `granted ${paths.join()}`,
+  });
+  assert.equal(made!.answer, "it has a .claude folder");
+  assert.equal(turns[1], "granted C:\\somewhere\\Sprout");
+});
+
+test("in a session, added folders and the last exchange go with the next goal", async () => {
+  const repo = folder("memory");
+  const outside = folder("added");
+  writeFileSync(join(outside, "notes.md"), "n");
+  const prompts: string[] = [];
+  const fakeAdapter: Adapter = {
+    async run(request) {
+      prompts.push(request.prompt);
+      return reply(prompts.length === 1 ? "ANSWER: the userName field" : "ANSWER: again");
+    },
+  };
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let seen = "";
+  output.on("data", (chunk) => (seen += chunk));
+  const until = async (ready: () => boolean) => {
+    for (let i = 0; i < 400 && !ready(); i++) await new Promise((r) => setTimeout(r, 25));
+    assert.ok(ready(), strip(seen).slice(-3000));
+  };
+  const session = shell({ repo, input, output, config: () => config(), adapters: () => ({ fake: fakeAdapter }) });
+  await until(() => strip(seen).includes("the critters type"));
+  input.write("which field was it\n");
+  await until(() => strip(seen).includes("the userName field"));
+  input.write(`/add-dir ${outside}\n`);
+  await until(() => strip(seen).includes("Added "));
+  input.write("rename that one\n");
+  await until(() => strip(seen).includes("again"));
+  input.write("/exit\n");
+  await session;
+  assert.match(prompts[1], /Earlier in this session[\s\S]*which field was it[\s\S]*userName/);
+  assert.match(prompts[1], /\.kanmuru-refs\//);
 });

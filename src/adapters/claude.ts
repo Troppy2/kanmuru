@@ -9,8 +9,13 @@ const READ_TOOLS = "Read,Grep,Glob";
 /** No shell: workers cannot push, delete or run anything. */
 const WORK_TOOLS = "Read,Edit,Write,Grep,Glob";
 
+/** A real shell, when you allow it and the caller put this model in a copy. */
+export const hasShell = (request: AgentRequest, config: Config) => config.shell === "allow" && request.shell === true;
+
 export function claudeArgs(request: AgentRequest, config: Config, mcpFile?: string): string[] {
   const work = request.role === "work";
+  const shell = hasShell(request, config);
+  const tools = `${work ? WORK_TOOLS : READ_TOOLS}${shell ? ",Bash" : ""}`;
   const args = [
     "-p",
     "--output-format", "stream-json",
@@ -21,14 +26,16 @@ export function claudeArgs(request: AgentRequest, config: Config, mcpFile?: stri
     "--setting-sources", "project,local",
     "--autocompact", "150000",
     "--max-budget-usd", String(config.limits.usdPerCall),
-    "--tools", work ? WORK_TOOLS : READ_TOOLS,
+    "--tools", tools,
     "--disallowedTools", "Read(./.env)", "Read(./**/.env)", "Read(./**/.env.local)",
   ];
   if (work) args.push("--permission-mode", "acceptEdits");
+  const allowed = shell ? ["Bash"] : [];
   if (work && mcpFile) {
     args.push("--mcp-config", mcpFile);
-    args.push("--allowedTools", ...Object.keys(config.mcp).map((name) => `mcp__${name}`));
+    allowed.push(...Object.keys(config.mcp).map((name) => `mcp__${name}`));
   }
+  if (allowed.length) args.push("--allowedTools", ...allowed);
   if (request.effort) args.push("--effort", request.effort);
   if (request.sessionId) args.push("--resume", request.sessionId);
   return args;

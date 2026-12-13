@@ -102,12 +102,35 @@ A model that says nothing for 3 minutes (`limits.idleMinutes`) is stopped. A wor
 moves to the next model; the lead and critic are replaced by `fallback`. A task that has
 been quiet for 30 seconds says so, and `/skip` moves on without waiting.
 
+## Shell access
+
+Without it the lead and workers can read, search (grep and glob) and, for workers, edit.
+`/shell` decides whether they can run commands:
+
+| `/shell` | What happens |
+|---|---|
+| `deny` (default) | no commands |
+| `ask` | a worker asks for a command, and you approve that one |
+| `allow` | the lead and workers get a real shell tool and run commands **without asking** |
+
+`allow` is looser than Claude Code itself, which asks before commands that change things:
+Kanmuru runs models in the background, where there is nothing to click. A shell can reach
+anything your account can. The lead starts in a copy of the project and your checkout is
+watched, but that does not stop a command that reaches elsewhere. Sub-agents and the critic
+never get a shell.
+
 ## Reading outside the project
 
-The team can only read the project. When the lead needs something else, you are asked,
-and a copy is made for that run. Secrets (`.env`, key files, anything named like a password
-or token) are left out, and your home folder as a whole is never offered. From the shell,
-use `kanmuru run "..." --read <folder>`.
+When the lead needs a folder outside the project, you are asked, and it gets a copy. If the
+folder is too big to copy it gets only the names, and can ask for one folder inside it.
+Secrets (`.env`, key files, anything named like a password or token) are left out, and your
+home folder as a whole is never offered. `/add-dir <folder>` shares one up front for the rest
+of the session. From the shell, use `kanmuru run "..." --read <folder>`.
+
+## Follow-ups
+
+A session remembers its last four exchanges, so "rename that one" means something.
+`/clear` forgets them.
 
 ## Commands
 
@@ -122,10 +145,11 @@ use `kanmuru run "..." --read <folder>`.
 | `/plan`, `/loop`, `/mode` | modes, above |
 | `/agent`, `/agents`, `/windows` | sub-agents and the split screen |
 | `/skip` | give up on a slow model and use another |
+| `/add-dir <folder>` | share a folder outside this project |
 | `/model`, `/models`, `/effort` | who does what, and how hard they think |
 | `/test`, `/notest`, `/setup` | how to check the work |
 | `/skill`, `/mcp`, `/config` | skills, MCP servers, settings |
-| `/shell` | whether workers may run shell commands (ask, allow, deny) |
+| `/shell` | whether the team may run commands (ask, allow, deny) |
 | `/clear`, `/exit` | clear the screen, leave |
 
 Type `/` for the menu. A grey suggestion shows what can come next: Tab or Right takes it,
@@ -268,7 +292,7 @@ project's tests, so use it on projects you trust.
 | `limits.parallel` / `tasks` / `minutes` | 3 / 10 / 60 |
 | `limits.usdPerRun` / `tokensPerRun` | 5 / 5,000,000 |
 | `limits.idleMinutes` / `rounds` / `shellRounds` | 3 / 5 / 8 |
-| `shell` | `deny`: workers may not run shell commands. `ask` or `allow` to enable |
+| `shell` | `deny`: no commands. `ask` or `allow`, see Shell access |
 
 Costs are list prices. On a subscription they are not what you pay.
 
@@ -276,7 +300,7 @@ Costs are list prices. On a subscription they are not what you pay.
 
 Protected:
 
-- Workers have no shell by default (`shell: deny`). With `ask`, "allow" runs exactly the commands you were shown, once. With `allow`, workers run commands on your computer without asking.
+- Nobody has a shell by default (`shell: deny`). With `ask`, "allow" runs exactly the commands you were shown, once. With `allow`, the lead and workers run commands on your computer without asking.
 - `git push` to a normal remote fails for anything Kanmuru starts.
 - A change to `package.json`, `.env`, agent settings or CI files waits for you. Your "allow" covers the file as it is then.
 - The run stops if your checkout changes. Do not edit the same project during a run.

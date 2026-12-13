@@ -36,6 +36,8 @@ export interface AgentRequest {
   /** How hard to think. Unset leaves the model on its own default. */
   effort?: string;
   timeoutMs: number;
+  /** Set only when cwd is a copy Kanmuru made. Commands run only if you also allow them. */
+  shell?: boolean;
   /** Silence this long means it hung. */
   idleMs?: number;
   signal?: AbortSignal;
@@ -127,6 +129,8 @@ export interface RunState {
   loop?: { round: number; max: number; done?: string };
   /** Folders outside the project you let the team read. */
   refs?: string[];
+  /** What was said earlier in the session, so "that" and "it" mean something. */
+  context?: string;
   status: "planning" | "running" | "finished" | "stopped";
   /** The lead's reply when the goal needed no tasks. */
   answer?: string;

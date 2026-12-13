@@ -2,6 +2,8 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FOLDER } from "./project.ts";
+import { LEAD_SHELL } from "./prompts.ts";
+import { parseReads, READ_HELP } from "./refs.ts";
 import { within } from "./skills.ts";
 import type { AgentResult } from "./types.ts";
 
@@ -14,13 +16,15 @@ export interface Question {
 
 const ROUNDS = 5;
 
-export function interviewPrompt(goal: string, notes = ""): string {
+export function interviewPrompt(goal: string, notes = "", shell = false): string {
   return `You are the lead. Before any building, write a spec (a short PRD) for this with the user.
 
 Goal:
 ${goal}
 
 Read only what you need from the project. Never ask what the project already answers.
+${shell ? LEAD_SHELL : READ_HELP}
+If the message is only a question and needs no spec, reply with ANSWER: and your reply.
 
 To ask the user, reply with QUESTIONS: followed by JSON only, 1 to 4 questions:
 QUESTIONS:
@@ -33,7 +37,7 @@ a title line, Goal, Out of scope, How it works, Files to touch, Acceptance check
 Keep it under 150 lines.${notes}`;
 }
 
-export function parseInterview(text: string): { questions: Question[] } | { spec: string } {
+export function parseInterview(text: string): { questions: Question[] } | { spec: string } | { answer: string } {
   const spec = /(?:^|\n)[ \t*#]*SPEC:\**[ \t]*\n?([\s\S]+)/.exec(text);
   const asked = /(?:^|\n)[ \t*#]*QUESTIONS:\**\s*([\s\S]+)/.exec(text);
   if (asked && (!spec || asked.index < spec.index)) {
@@ -51,6 +55,8 @@ export function parseInterview(text: string): { questions: Question[] } | { spec
     if (questions.length) return { questions };
   }
   if (spec) return { spec: spec[1].trim() };
+  const answer = /(?:^|\n)[ \t*#]*ANSWER:\**[ \t]*([\s\S]+)/.exec(text);
+  if (answer) return { answer: answer[1].trim() };
   // A reply that skipped the label but reads like a spec still counts.
   if (/^\s*#/.test(text)) return { spec: text.trim() };
   throw new Error(`The lead gave neither questions nor a spec: ${text.slice(0, 300)}`);
@@ -66,18 +72,34 @@ export interface Interview {
   /** Earlier turns, when the spec is being changed. */
   sessionId?: string;
   change?: string;
+  /** The lead has a shell. */
+  shell?: boolean;
+  /** Answers its READ: lines, asking you. */
+  grant?: (paths: string[]) => Promise<string>;
 }
 
-/** Returns the spec, or undefined when you backed out. */
-export async function interview(i: Interview): Promise<{ spec: string; sessionId?: string } | undefined> {
+/** Returns the spec or a plain answer, or undefined when you backed out. */
+export async function interview(i: Interview): Promise<{ spec?: string; answer?: string; sessionId?: string } | undefined> {
   let sessionId = i.sessionId;
-  let prompt = i.change ? `The user wants the spec changed: ${i.change}\nReply with QUESTIONS: or the whole new SPEC:.` : interviewPrompt(i.goal, i.notes);
+  const opening = interviewPrompt(i.goal, i.notes, i.shell);
+  let prompt = i.change ? `The user wants the spec changed: ${i.change}\nReply with QUESTIONS: or the whole new SPEC:.` : opening;
   // Without a session to resume, each turn has to carry what was said before.
   const said: string[] = [];
+  let reads = 0;
   for (let round = 0; round <= ROUNDS; round++) {
-    const result = await i.ask(sessionId || !said.length ? prompt : `${interviewPrompt(i.goal, i.notes)}\n\nAnswered so far:\n${said.join("\n")}`, sessionId);
+    const alone = sessionId || (!said.length && !i.change);
+    const result = await i.ask(alone ? prompt : `${opening}\n\nSo far:\n${said.join("\n")}\n\n${prompt}`, sessionId);
     if (!result.ok) throw new Error(`The lead could not answer: ${result.error}`);
     sessionId = result.sessionId;
+    const wanted = /(?:^|\n)[ \t*#]*(SPEC|QUESTIONS):/.test(result.text) ? [] : parseReads(result.text);
+    if (wanted.length && i.grant && reads < 6) {
+      reads++;
+      prompt = await i.grant(wanted);
+      said.push(prompt);
+      // Reading is not a round of questions.
+      round--;
+      continue;
+    }
     let reply;
     try {
       reply = parseInterview(result.text);
@@ -86,7 +108,7 @@ export async function interview(i: Interview): Promise<{ spec: string; sessionId
       prompt = "That could not be read. Reply with QUESTIONS: and JSON, or SPEC: and markdown.";
       continue;
     }
-    if ("spec" in reply) return { spec: reply.spec, sessionId };
+    if (!("questions" in reply)) return { ...reply, sessionId };
     const answers: string[] = [];
     for (const q of reply.questions) {
       const answer = await i.question(q);

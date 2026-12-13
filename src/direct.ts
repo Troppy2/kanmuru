@@ -1,7 +1,10 @@
 /** A read-only call outside a run: the spec interview and your sub-agents. */
+import { basename, join } from "node:path";
 import { splitSpec, type Config } from "./config.ts";
 import type { Feed } from "./feed.ts";
-import { logCall } from "./store.ts";
+import { isSecret } from "./refs.ts";
+import * as shadow from "./shadow.ts";
+import { logCall, runDir } from "./store.ts";
 import { noUsage, type Adapter, type AgentResult, type Call, type Role } from "./types.ts";
 
 export interface Direct {
@@ -20,6 +23,26 @@ export interface Direct {
   feed: Feed;
   signal: AbortSignal;
   onCall?: (call: Call) => void;
+  /** A copy to work in. Without one it reads your folder, and gets no shell. */
+  copy?: string;
+}
+
+/**
+ * A private copy for the planner, so a shell never starts in your folder. `changed`
+ * says whether your folder moved anyway. Undefined when it is too big to copy.
+ */
+export async function lookCopy(repo: string, id: string): Promise<{ dir: string; changed: () => Promise<boolean> } | undefined> {
+  const dir = join(runDir(id), "seed");
+  try {
+    // Nothing listed can mean a parent repository ignores this folder.
+    const tracked = await shadow.gitFiles(repo);
+    const files = tracked?.length ? tracked : shadow.listFiles(repo);
+    await shadow.seed(repo, dir, files.filter((file) => !isSecret(basename(file))));
+    const before = await shadow.folderStatus(dir, repo);
+    return { dir, changed: async () => (await shadow.folderStatus(dir, repo)) !== before };
+  } catch {
+    return undefined;
+  }
 }
 
 async function once(d: Direct, spec: string, sessionId: string | undefined): Promise<AgentResult> {
@@ -36,7 +59,7 @@ async function once(d: Direct, spec: string, sessionId: string | undefined): Pro
     if (!adapter) throw new Error(`There is no "${name}" adapter.`);
     const { callMinutes, idleMinutes } = d.config.limits;
     const effort = d.role === "plan" ? d.config.effort.lead : d.config.effort.workers;
-    result = await adapter.run({ role: d.role, prompt: d.prompt, cwd: d.repo, model, sessionId, effort, timeoutMs: callMinutes * 60_000, idleMs: idleMinutes * 60_000, signal: abort.signal, onEvent: seat.event });
+    result = await adapter.run({ role: d.role, prompt: d.prompt, cwd: d.copy ?? d.repo, shell: Boolean(d.copy) && d.role === "plan", model, sessionId, effort, timeoutMs: callMinutes * 60_000, idleMs: idleMinutes * 60_000, signal: abort.signal, onEvent: seat.event });
   } catch (error) {
     result = { ok: false, text: "", usage: noUsage(), error: (error as Error).message };
   }
@@ -52,6 +75,6 @@ async function once(d: Direct, spec: string, sessionId: string | undefined): Pro
 export async function direct(d: Direct): Promise<AgentResult> {
   const first = await once(d, d.model, d.sessionId);
   const spare = d.config.fallback;
-  if (!first.hung || d.role !== "plan" || d.model === spare || d.signal.aborted) return first;
-  return once({ ...d, key: d.key }, spare, undefined);
+  if (!first.hung || d.role !== "plan" || d.model === spare || d.signal.aborted) return { ...first, ran: d.model };
+  return { ...(await once(d, spare, undefined)), ran: spare };
 }

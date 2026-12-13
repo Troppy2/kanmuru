@@ -44,9 +44,28 @@ export function listFiles(root: string, maxFiles = MAX_FILES, maxBytes = MAX_BYT
   return files;
 }
 
+/** What git tracks or would add: ignored files stay out. Undefined outside git. */
+export async function gitFiles(root: string): Promise<string[] | undefined> {
+  const out = await git.tryGit(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard");
+  if (out.code !== 0) return undefined;
+  let bytes = 0;
+  const files = [...new Set(out.stdout.split("\0"))].filter((file) => {
+    if (!file || file.split("/").some((part) => SKIP.includes(part))) return false;
+    try {
+      const info = lstatSync(join(root, file));
+      if (!info.isFile()) return false;
+      bytes += info.size;
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  if (files.length > MAX_FILES || bytes > MAX_BYTES) throw new Error("This folder is too big to copy.");
+  return files;
+}
+
 /** Makes the private repository from the folder as it is now. Returns its commit. */
-export async function seed(source: string, dir: string): Promise<string> {
-  const files = listFiles(source);
+export async function seed(source: string, dir: string, files = listFiles(source)): Promise<string> {
   for (const file of files) {
     mkdirSync(dirname(join(dir, file)), { recursive: true });
     copyFileSync(join(source, file), join(dir, file));

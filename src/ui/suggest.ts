@@ -166,7 +166,8 @@ function builtIn(context: Context): Command[] {
     { name: "test", hint: "how to check the work", wholeLine: true, args: () => ({ choices: words(...detected(repo).test), usage: "<command>" }) },
     { name: "notest", hint: "skip tests" },
     { name: "setup", hint: "run once per copy, such as npm ci", wholeLine: true, args: () => ({ choices: words(...detected(repo).setup), usage: "<command>" }) },
-    { name: "shell", hint: "whether workers may run shell commands", wholeLine: true, args: () => ({ choices: words("ask", "allow", "deny"), usage: "<ask|allow|deny>" }) },
+    { name: "add-dir", hint: "share a folder outside this project", wholeLine: true, args: () => ({ choices: [], usage: "<folder>" }) },
+    { name: "shell", hint: "whether the team may run commands", wholeLine: true, args: () => ({ choices: words("ask", "allow", "deny"), usage: "<ask|allow|deny>" }) },
     { name: "skill", hint: "choose which skills agents see", needsArgs: true, args: skillArgs },
     {
       name: "mcp",
