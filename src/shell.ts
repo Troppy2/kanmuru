@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { customCommands, expand, FOLDER } from "./project.ts";
 /** The interactive session: type a goal, watch the work, steer with "/". */
 import { adapters as realAdapters, main } from "./cli.ts";
 import { loadConfig, projectSuggests, type Config } from "./config.ts";
@@ -49,12 +52,14 @@ export async function shell(options: ShellOptions): Promise<void> {
   /** The welcome stays on screen, with its critters moving, until your first key. */
   let live: { beat: number; shown: string; timer: NodeJS.Timeout } | undefined;
   let testGuess: string | undefined;
-  const commands = commandList({
-    repo,
-    settings: () => settings,
-    tasks: () => (running?.state ?? latestRun(repo))?.tasks ?? [],
-    refresh: () => screen.refresh(),
-  });
+  const listCommands = () =>
+    commandList({
+      repo,
+      settings: () => settings,
+      tasks: () => (running?.state ?? latestRun(repo))?.tasks ?? [],
+      refresh: () => screen.refresh(),
+    });
+  const commands = listCommands();
 
   function view(width: number): View {
     const state = running?.state;
@@ -98,7 +103,7 @@ export async function shell(options: ShellOptions): Promise<void> {
   const warn = (text: string) => screen.print(note(columns(), paint, text, "warn"));
   /** Command output, indented under what you typed. */
   const show = (text: string) => screen.print(clean(text).split("\n").flatMap((line) => screen.wrap(line, 2)).map((line) => `  ${line}`).join("\n"));
-  const greeting = (beat?: number) => welcome({ project: repo, lead: settings.planner, workers: settings.workers, reviewer: settings.reviewer, effort: settings.effort, test, setup, suggests: setup ? undefined : projectSuggests(repo).setup }, columns(), paint, color, beat);
+  const greeting = (beat?: number) => welcome({ project: repo, lead: settings.planner, workers: settings.workers, reviewer: settings.reviewer, effort: settings.effort, test, setup, suggests: setup ? undefined : projectSuggests(repo).setup, folder: existsSync(join(repo, FOLDER)) }, columns(), paint, color, beat);
   /** Moving needs the whole welcome on screen, with the input under it. */
   const fits = (text: string) => text.split("\n").length + 6 <= (output.rows || 30);
 
@@ -249,6 +254,7 @@ export async function shell(options: ShellOptions): Promise<void> {
         if (merged.code === 0) return screen.print(note(columns(), paint, `Merged ${state.branch}. Nothing was pushed.`, "done"));
         return screen.print(problem(columns(), paint, `Git would not merge it:\n${(merged.stderr || merged.stdout).trim()}`));
       }
+      case "init":
       case "usage":
       case "config":
       case "models":
@@ -260,11 +266,30 @@ export async function shell(options: ShellOptions): Promise<void> {
         const lines: string[] = [];
         await main([name, "--repo", repo, ...args], (text) => lines.push(text));
         settings = config();
+        // /init and /skill can add commands.
+        commands.splice(0, commands.length, ...listCommands());
         return show(lines.join("\n"));
       }
-      default:
-        return warn("Unknown command. /help lists them.");
+      default: {
+        const own = customCommands(repo).find((c) => c.name === name);
+        if (!own) return warn("Unknown command. /help lists them.");
+        if (running) return say("A run is going. Use /status, /answer or /stop.");
+        const goal = expand(own, rest);
+        // Show what it stands for before anything runs.
+        say(goal.length > 600 ? `${goal.slice(0, 600)}…` : goal);
+        return begin(goal);
+      }
     }
+  }
+
+  /** Starts on a goal, first asking how to test it if that is not settled. */
+  function begin(goal: string): void {
+    if (!testDecided) {
+      pendingGoal = goal;
+      testGuess = detected(repo).test[0];
+      return warn("How should I test the work? Type a command, or press Enter for no tests.");
+    }
+    startGoal(goal);
   }
 
   async function handle(line: string): Promise<void> {
@@ -284,12 +309,7 @@ export async function shell(options: ShellOptions): Promise<void> {
       return command(text);
     }
     if (running) return say("A run is going. Use /status, /answer or /stop.");
-    if (!testDecided) {
-      pendingGoal = text;
-      testGuess = detected(repo).test[0];
-      return warn("How should I test the work? Type a command, or press Enter for no tests.");
-    }
-    startGoal(text);
+    begin(text);
   }
 
   screen.start();

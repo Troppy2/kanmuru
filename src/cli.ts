@@ -9,6 +9,7 @@ import { repoRoot, tryGit } from "./git.ts";
 import { killAll, runProcess } from "./proc.ts";
 import { report, status, usageReport } from "./report.ts";
 import { createRun, execute } from "./runner.ts";
+import { initProject } from "./project.ts";
 import { allSkills, availableSkills, readSkill } from "./skills.ts";
 import { allRuns, latestRun, runDir, saveState, writeAnswer } from "./store.ts";
 import { clean } from "./ui/style.ts";
@@ -24,6 +25,7 @@ const HELP = `kanmuru: Claude leads, smaller models do the work.
   kanmuru answer <task> "text"   reply to a task that is waiting
   kanmuru resume                 carry on the last run
 
+  kanmuru init                   make a .kanmuru folder for this project
   kanmuru config                 show the settings in use
   kanmuru models [filter]        models OpenCode can use
   kanmuru model                          which model does what
@@ -235,6 +237,10 @@ export async function main(argv: string[], out: Say = (line) => console.log(line
       }
       editGlobalConfig((stored) => (stored.shell = a));
       return say(`Workers may ${a === "ask" ? "ask before running" : a === "allow" ? "run without asking" : "not run"} shell commands.`);
+    }
+    case "init": {
+      const made = initProject(await project(path));
+      return say(made.length ? `Made:\n${made.map((f) => `  ${f}`).join("\n")}\nStart with .kanmuru/KANMURU.md.` : "The .kanmuru folder is already set up.");
     }
     case "skill": {
       const config = loadConfig(path);

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { findOpencode } from "../adapters/opencode.ts";
 import { EFFORTS, EFFORT_ROLES, projectSuggests, type Config, type EffortRole } from "../config.ts";
 import { runProcess } from "../proc.ts";
+import { customCommands } from "../project.ts";
 import { allSkills, type Skill } from "../skills.ts";
 import type { Task } from "../types.ts";
 import type { Choice, Command } from "./screen.ts";
@@ -58,6 +59,21 @@ function guessed(repo: string): { test: string[]; setup: string[] } {
 }
 
 export function commandList(context: Context): Command[] {
+  const built = builtIn(context);
+  const taken = new Set(built.map((c) => c.name));
+  const own = customCommands(context.repo)
+    .filter((c) => !taken.has(c.name))
+    .map((c): Command => ({
+      name: c.name,
+      hint: clean(c.description),
+      needsArgs: c.body.includes("$ARGUMENTS"),
+      wholeLine: true,
+      args: () => ({ choices: [], usage: c.body.includes("$ARGUMENTS") ? "<arguments>" : "" }),
+    }));
+  return [...built, ...own];
+}
+
+function builtIn(context: Context): Command[] {
   const { repo, settings } = context;
   let skills: Skill[] | undefined;
   let openModels: string[] | undefined;
@@ -156,6 +172,7 @@ export function commandList(context: Context): Command[] {
       },
     },
     { name: "config", hint: "show the settings in use" },
+    { name: "init", hint: "make this project a .kanmuru folder" },
     { name: "clear", hint: "clear the screen" },
     { name: "exit", hint: "leave" },
   ];

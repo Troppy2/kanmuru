@@ -24,8 +24,11 @@ export function within(root: string, path: string): boolean {
   }
 }
 
+/** The project's own come first, then yours. */
 const skillDirs = (repo: string, extra: string[] = []) => [
+  join(repo, ".kanmuru", "skills"),
   join(repo, ".claude", "skills"),
+  join(process.env.KANMURU_HOME ?? join(homedir(), ".kanmuru"), "skills"),
   join(homedir(), ".claude", "skills"),
   ...extra,
 ];
@@ -49,10 +52,10 @@ export function describe(source: string): string {
 /** Every skill on this computer and in the project. The project's wins a name clash. */
 export function allSkills(repo: string, extra: string[] = []): Skill[] {
   const found = new Map<string, Skill>();
-  const own = join(repo, ".claude", "skills");
+  const own = [join(repo, ".kanmuru", "skills"), join(repo, ".claude", "skills")];
   for (const root of skillDirs(repo, extra)) {
     if (!existsSync(root)) continue;
-    const fence = root === own ? repo : undefined;
+    const fence = own.includes(root) ? repo : undefined;
     for (const name of readdirSync(root)) {
       const file = join(root, name, "SKILL.md");
       if (found.has(name) || !existsSync(file) || (fence && !within(fence, file))) continue;

@@ -121,7 +121,10 @@ export function merge(base: Config, over: Record<string, unknown>): Config {
  */
 const YOURS_ONLY = ["test", "setup", "opencodePath", "mcp", "providers", "inheritProviders", "shell"];
 
-const projectFile = (repo: string) => readJson(join(repo, "kanmuru.config.json"));
+function projectFile(repo: string): Record<string, unknown> {
+  const folder = join(repo, ".kanmuru", "settings.json");
+  return { ...readJson(join(repo, "kanmuru.config.json")), ...(existsSync(folder) && within(repo, folder) ? readJson(folder) : {}) };
+}
 
 /** A pin is pasted into a prompt, so a project's may only name a skill or its own notes. */
 function ownPin(repo: string, name: unknown, dirs: string[]): boolean {

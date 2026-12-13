@@ -30,6 +30,8 @@ export const clock = (ms: number) => {
 /** A model's name in its creature's color. */
 const named = (paint: Paint, model: string, room = 40) => paint(mascotFor(model).rgb, fit(shortModel(model), room), true);
 
+const centered = (text: string, room: number) => `${" ".repeat(Math.max(0, Math.floor((room - width(text)) / 2)))}${text}`;
+
 /** A long path is cut at the front: the end is the part you know it by. */
 const tail = (text: string, room: number) => (text.length <= room ? text : `…${text.slice(1 - room)}`);
 
@@ -43,6 +45,8 @@ export interface Welcome {
   setup?: string;
   /** A setup command the project's file proposes, not yet accepted. */
   suggests?: string;
+  /** False when the project has no .kanmuru folder yet. */
+  folder?: boolean;
 }
 
 interface Hire {
@@ -70,36 +74,54 @@ function crewOf(info: Welcome): Hire[] {
   }));
 }
 
-/** The mascot and the crew standing on one floor, or a list when narrow. */
-function lineup(crew: Hire[], columns: number, paint: Paint, color: boolean, beat?: number): string[] {
-  const lead = 18;
-  // Everyone hops on their own count, so they never jump as one.
-  const hop = (seat: number) => beat !== undefined && (beat + seat * 5) % 16 < 2;
-  const boss = beat !== undefined && beat % 23 === 22 ? "kanmuru-blink" : "kanmuru";
-  const cell = Math.min(23, Math.floor((columns - 2 - lead) / crew.length));
-  if (cell < 19) {
+/** A long model name goes on two lines, broken at a dash. */
+function twoLines(name: string, room: number): [string, string] {
+  if (name.length <= room) return [name, ""];
+  const at = name.lastIndexOf("-", room);
+  return at > 0 ? [name.slice(0, at), fit(name.slice(at + 1), room)] : [fit(name, room), ""];
+}
+
+/** The mascot and every model standing on floors, as many rows as the width needs. */
+function lineup(crew: Hire[], room: number, paint: Paint, color: boolean, beat?: number): string[] {
+  const narrowest = 18;
+  const seats = [undefined, ...crew];
+  const fitting = Math.floor(room / narrowest);
+  if (fitting < 3) {
     return [
-      ...drawArt("kanmuru", color).map((line) => `  ${line}`),
+      ...drawArt("kanmuru", color),
       "",
-      ...crew.map((h) => `  ${named(paint, h.model, columns - 4)}  ${paint("gray", fit([h.jobs, h.level].filter(Boolean).join(", "), Math.max(1, columns - shortModel(h.model).length - 6)))}`),
+      ...crew.map((h) => `${named(paint, h.model, room - 2)}  ${paint("gray", fit([h.jobs, h.level].filter(Boolean).join(", "), Math.max(1, room - shortModel(h.model).length - 2)))}`),
     ];
   }
-  const art = [
-    drawArt(boss, color, hop(0)),
-    ...crew.map((h, seat) => {
-      const { art, rgb } = mascotFor(h.model);
-      const left = " ".repeat(Math.max(0, Math.floor((16 - artWidth(art)) / 2)));
-      return drawArt(art, color, hop(seat + 1), rgb).map((line) => `${left}${line}`);
-    }),
-  ];
-  const tall = Math.max(...art.map((a) => a.length));
-  const row = (parts: string[]) => `  ${parts.map((p, i) => pad(p, i ? cell : lead)).join("")}`.trimEnd();
+  // Rows of about the same length, so nobody stands alone.
+  const perRow = Math.ceil(seats.length / Math.ceil(seats.length / fitting));
+  const cell = Math.min(22, Math.floor(room / perRow));
+  // Everyone hops on their own count, so they never jump as one.
+  const hop = (seat: number) => beat !== undefined && (beat + seat * 5) % 16 < 2;
+  const mascot = beat !== undefined && beat % 23 === 22 ? "kanmuru-blink" : "kanmuru";
+  const middle = (part: string) => pad(centered(part, cell), cell);
   const lines: string[] = [];
-  for (let y = 0; y < tall; y++) lines.push(row(art.map((a) => a[y - (tall - a.length)] ?? "")));
-  lines.push(`  ${paint("gray", "▔".repeat(lead + cell * crew.length - 2))}`);
-  lines.push(row([paint(ACCENT, "kanmuru", true), ...crew.map((h) => named(paint, h.model, cell - 1))]));
-  lines.push(row(["", ...crew.map((h) => paint("gray", fit(h.jobs, cell - 1)))]));
-  if (crew.some((h) => h.level)) lines.push(row(["", ...crew.map((h) => paint("gray", fit(h.level, cell - 1)))]));
+  for (let first = 0; first < seats.length; first += perRow) {
+    const row = seats.slice(first, first + perRow);
+    const margin = " ".repeat(Math.max(0, Math.floor((room - cell * row.length) / 2)));
+    const art = row.map((h, i) => {
+      const who = h ? mascotFor(h.model) : undefined;
+      const name = who?.art ?? mascot;
+      const left = " ".repeat(Math.max(0, Math.floor((cell - artWidth(name)) / 2)));
+      return drawArt(name, color, hop(first + i), who?.rgb).map((line) => `${left}${line}`);
+    });
+    const tall = Math.max(...art.map((a) => a.length));
+    const out = (parts: string[]) => lines.push(`${margin}${parts.join("")}`.trimEnd());
+    for (let y = 0; y < tall; y++) out(art.map((a) => pad(a[y - (tall - a.length)] ?? "", cell)));
+    out([paint("gray", "▔".repeat(cell * row.length))]);
+    const names = row.map((h) => (h ? twoLines(shortModel(h.model), cell - 1) : ["kanmuru", ""]));
+    for (const n of [0, 1]) {
+      if (!names.some((name) => name[n])) continue;
+      out(row.map((h, i) => middle(paint(h ? mascotFor(h.model).rgb : ACCENT, names[i][n], true))));
+    }
+    out(row.map((h) => middle(paint("gray", fit(h?.jobs ?? "", cell - 1)))));
+    if (row.some((h) => h?.level)) out(row.map((h) => middle(paint("gray", fit(h?.level ?? "", cell - 1)))));
+  }
   return lines;
 }
 
@@ -108,20 +130,28 @@ function lineup(crew: Hire[], columns: number, paint: Paint, color: boolean, bea
  * `beat` counts up while the screen is live, which is what makes them move.
  */
 export function welcome(info: Welcome, columns: number, paint: Paint, color: boolean, beat?: number): string {
-  const room = Math.max(10, columns - 4);
-  const line = (text: string) => `  ${paint("gray", fit(text, room))}`;
-  return [
-    "",
-    `  ${paint(ACCENT, "ϟ kanmuru", true)}  ${paint("gray", fit("the boss plans, the critters type.", Math.max(1, room - 11)))}`,
-    "",
-    ...lineup(crewOf(info), columns, paint, color, beat),
-    "",
-    line(tail(clean(info.project), room)),
-    ...(info.test ? [line(`checks with ${clean(info.test)}`)] : []),
+  const size = Math.max(30, columns);
+  const room = size - 4;
+  const words = (text: string) => paint("gray", fit(text, room));
+  const where = [
+    words(tail(clean(info.project), room)),
+    ...(info.test ? [words(`checks with ${clean(info.test)}`)] : []),
     // A project can bring its own command, so show it before anything runs.
-    ...(info.setup ? [line(`sets up with ${clean(info.setup)}`)] : []),
-    ...(info.suggests ? [line(`this project suggests /setup ${clean(info.suggests)}`)] : []),
-    line("/model swaps a critter, /effort sets how hard they think"),
+    ...(info.setup ? [words(`sets up with ${clean(info.setup)}`)] : []),
+    ...(info.suggests ? [words(`this project suggests /setup ${clean(info.suggests)}`)] : []),
+    words("/model swaps a critter, /effort sets how hard they think"),
+    ...(info.folder === false ? [words("/init gives this project a .kanmuru folder")] : []),
+  ];
+  const edge = (text: string) => paint(ACCENT, text);
+  const title = ` ${fit("Kanmuru · the boss plans, the critters type.", size - 6)} `;
+  const inside = (text: string) => `${edge("│")} ${pad(text, room)} ${edge("│")}`;
+  return [
+    `${edge("╭─")}${paint(ACCENT, title, true)}${edge(`${"─".repeat(Math.max(0, size - 3 - width(title)))}╮`)}`,
+    inside(""),
+    ...lineup(crewOf(info), room, paint, color, beat).map(inside),
+    edge(`├${"─".repeat(size - 2)}┤`),
+    ...where.map(inside),
+    edge(`╰${"─".repeat(size - 2)}╯`),
   ].join("\n");
 }
 

@@ -7,6 +7,7 @@ import * as git from "./git.ts";
 import { runProcess } from "./proc.ts";
 import { readIssues, wantsIssues } from "./github.ts";
 import * as prompts from "./prompts.ts";
+import { notes } from "./project.ts";
 import { availableSkills, installSkills, pinnedText, skillFile, skillList, skillMenu, type Skill } from "./skills.ts";
 import { newRunId, runDir, saveState, takeAnswer, logCall } from "./store.ts";
 import { addUsage, noUsage, totalTokens, WRONG_FOLDER, type Adapter, type AgentResult, type Message, type Role, type RunState, type Task } from "./types.ts";
@@ -27,11 +28,11 @@ const taskBranch = (id: string, task: number) => `kanmuru-task/${id}/${task}`;
 
 /** Files that change what runs on this computer, or what a later agent is told. */
 const PROTECTED =
-  /(^|\/)(\.claude|\.opencode|\.github|\.husky)\/|(^|\/)(package\.json|opencode\.jsonc?|\.mcp\.json|kanmuru\.config\.json|CLAUDE(\.local)?\.md|AGENTS\.md|\.env[^/]*)$/;
+  /(^|\/)(\.claude|\.kanmuru|\.opencode|\.github|\.husky)\/|(^|\/)(package\.json|opencode\.jsonc?|\.mcp\.json|kanmuru\.config\.json|CLAUDE(\.local)?\.md|AGENTS\.md|\.env[^/]*)$/;
 export const isProtected = (path: string) => PROTECTED.test(path) && !/\.env\.example$/.test(path);
 
 /** Agent config can be gitignored, so look for it separately. */
-const HIDDEN_PATHS = [".claude", ".opencode", "opencode.json", "opencode.jsonc", ".mcp.json", "CLAUDE.local.md"];
+const HIDDEN_PATHS = [".claude", ".kanmuru", ".opencode", "opencode.json", "opencode.jsonc", ".mcp.json", "CLAUDE.local.md"];
 
 const tail = (text: string, lines = 40) => text.trimEnd().split("\n").slice(-lines).join("\n").slice(-4000);
 
@@ -286,9 +287,10 @@ class Run {
     saveState(this.state);
   }
 
+  /** Everything a role is told every time: .kanmuru notes, then pinned skills. */
   pinned(role: "lead" | "workers" | "reviewer"): string {
     const { skills } = this.config;
-    return pinnedText(skills[role], this.state.repo, skills.dirs);
+    return notes(this.state.repo, role) + pinnedText(skills[role], this.state.repo, skills.dirs);
   }
 
   /** Runs the setup command once per worktree, such as installing dependencies. */

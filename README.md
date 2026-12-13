@@ -24,6 +24,32 @@ npm link          # makes the "kanmuru" command available
 npm test          # uses a fake model, costs nothing
 ```
 
+Then, once per project:
+
+```
+cd your-project
+kanmuru init      # or /init inside a session
+```
+
+## The .kanmuru folder
+
+It works like `.claude/`. A project has one, and `~/.kanmuru/` holds your own for every
+project.
+
+| Path | What it is |
+|---|---|
+| `KANMURU.md` | told to every model |
+| `rules/*.md` | more of the same, one subject per file |
+| `agents/lead.md`, `workers.md`, `reviewer.md` | told to that role only |
+| `skills/<name>/SKILL.md` | guides a model opens only when it needs one |
+| `commands/<name>.md` | your own `/name`; `$ARGUMENTS` is what you type after it |
+| `settings.json` | settings for the project, under the limits in Settings below |
+
+Text inside HTML comments is never sent to a model, and the rest is sent with every call,
+so keep it short. A worker that changes anything in `.kanmuru/` waits for you. A project
+you cloned brings its own instructions and commands: read them before you run them,
+especially with `shell` set to `allow`.
+
 ## Use
 
 ```
