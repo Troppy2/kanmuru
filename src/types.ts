@@ -21,8 +21,11 @@ export const totalTokens = (u: Usage): number => u.input + u.cacheRead + u.cache
 /** Error an adapter returns when an agent worked outside its folder. */
 export const WRONG_FOLDER = "An agent worked in the wrong folder:";
 
-/** plan and review only read. work may edit files in its own worktree. */
-export type Role = "plan" | "work" | "review" | "advise";
+/** Only work may edit files, in its own worktree. side is a sub-agent you sent. */
+export type Role = "plan" | "work" | "review" | "advise" | "side";
+
+/** What a model is doing while you wait for it. */
+export type AgentEvent = { kind: "say" | "think" | "tool"; text: string } | { kind: "usage"; usage: Usage };
 
 export interface AgentRequest {
   role: Role;
@@ -33,6 +36,10 @@ export interface AgentRequest {
   /** How hard to think. Unset leaves the model on its own default. */
   effort?: string;
   timeoutMs: number;
+  /** Silence this long means it hung. */
+  idleMs?: number;
+  signal?: AbortSignal;
+  onEvent?: (event: AgentEvent) => void;
 }
 
 export interface AgentResult {
@@ -43,6 +50,10 @@ export interface AgentResult {
   error?: string;
   /** Something worth telling the user, such as a setting the model could not use. */
   note?: string;
+  /** It went quiet, ran out of time or was skipped: another model may do better. */
+  hung?: boolean;
+  /** The model that answered, when another one stepped in. */
+  ran?: string;
 }
 
 /** One adapter per harness. Adding a harness means writing one of these. */
@@ -76,11 +87,15 @@ export interface Task {
   note?: string;
   /** Why it is waiting for the user. */
   question?: string;
-  allowProtected?: boolean;
-  /** The user said "allow" to a shell command this task requested. */
-  allowShell?: boolean;
-  /** Shell commands the user allowed, waiting to be run. */
+  /** Protected files waiting for your "allow": path to a hash of what you saw. */
+  held?: Record<string, string>;
+  /** Protected files you allowed, as they were then. A later change asks again. */
+  approved?: Record<string, string>;
+  /** Shell commands waiting for your answer. */
   shellPending?: string[];
+  /** Your answer to them. It covers those commands only. */
+  shellOk?: boolean;
+  shellRounds?: number;
   /** Commit the task's worktree started from. */
   startRef?: string;
 }
@@ -104,6 +119,14 @@ export interface RunState {
   branch: string;
   /** False when the project has no git repository. */
   isGit: boolean;
+  /** Where git runs for this run, when your folder is not a git project. */
+  gitRepo?: string;
+  /** In that case, the last commit copied back to your folder. */
+  delivered?: string;
+  /** Set for loop mode: keep going until the lead says the goal is met. */
+  loop?: { round: number; max: number; done?: string };
+  /** Folders outside the project you let the team read. */
+  refs?: string[];
   status: "planning" | "running" | "finished" | "stopped";
   /** The lead's reply when the goal needed no tasks. */
   answer?: string;

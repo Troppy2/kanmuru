@@ -1,18 +1,22 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { customCommands, expand, FOLDER } from "./project.ts";
+import { customCommands, expand, FOLDER, notes } from "./project.ts";
 /** The interactive session: type a goal, watch the work, steer with "/". */
 import { adapters as realAdapters, main } from "./cli.ts";
 import { loadConfig, projectSuggests, type Config } from "./config.ts";
+import { direct } from "./direct.ts";
+import { Feed, type Seat } from "./feed.ts";
 import { git, tryGit } from "./git.ts";
+import { interview, saveSpec, type Question } from "./interview.ts";
 import { killAll } from "./proc.ts";
-import { createRun, execute } from "./runner.ts";
-import { latestRun, saveState, writeAnswer } from "./store.ts";
-import type { Adapter, RunState } from "./types.ts";
+import { createRun, execute, gitHome } from "./runner.ts";
+import { latestRun, newRunId, saveState, writeAnswer } from "./store.ts";
+import { addUsage, noUsage, totalTokens, type Adapter, type Call, type RunState } from "./types.ts";
 import { Screen, type ScreenOptions, type View } from "./ui/screen.ts";
-import { clean, painter } from "./ui/style.ts";
+import { clean, fit, painter } from "./ui/style.ts";
 import { commandList, detected } from "./ui/suggest.ts";
-import { clock, event, note, problem, said, shortModel, stage, summary, thousands, tokensOf, welcome, type Busy } from "./ui/views.ts";
+import { clock, event, note, problem, said, shortModel, stage, summary, thousands, tokensOf, welcome } from "./ui/views.ts";
+import { panes, windows } from "./ui/windows.ts";
 
 export interface ShellOptions {
   repo: string;
@@ -23,7 +27,24 @@ export interface ShellOptions {
   adapters?: (config: Config, runId: string) => Record<string, Adapter>;
 }
 
-const KEYS = "Change a model: /model lead claude:sonnet (or reviewer, escalation, fallback, add, remove).\nThink harder or faster: /effort lead high (or workers, reviewer, all).\nType a goal and press Enter.\nTab or Right takes the grey suggestion. Up and Down pick from the list, or recall what you typed. Esc stops a run.";
+const MODES = ["build", "plan", "loop"] as const;
+type Mode = (typeof MODES)[number];
+
+const ASKS: Record<Mode, string> = {
+  build: "what are we zooming on?",
+  plan: "what should we spec out?",
+  loop: "what should we keep at until it's done?",
+};
+const ABOUT: Record<Mode, string> = {
+  build: "build: the team gets to work",
+  plan: "plan: the boss asks questions, then writes a spec",
+  loop: "loop: rounds of work until the boss says the goal is met",
+};
+
+const KEYS = "Change a model: /model lead claude:sonnet (or reviewer, escalation, fallback, add, remove).\nThink harder or faster: /effort lead high (or workers, reviewer, all).\nModes: Shift+Tab switches between build, plan and loop.\nType a goal and press Enter.\nTab or Right takes the grey suggestion. Up and Down pick from the list, or recall what you typed. Esc stops a run.";
+
+const YES = "Yes, share it";
+const NO_TESTS = "No tests";
 
 /** "a \"b c\"" -> ["a", "b c"] */
 export const splitArgs = (line: string): string[] =>
@@ -43,15 +64,17 @@ export async function shell(options: ShellOptions): Promise<void> {
   let test = settings.test;
   let setup = settings.setup;
   let testDecided = Boolean(test);
-  /** A goal waiting for the answer to "how do I test this?" */
-  let pendingGoal: string | undefined;
-  let running: { state?: RunState; stop?: string; since: number } | undefined;
+  let mode: Mode = "build";
+  /** A run, or the spec interview. Only one at a time. */
+  let running: { state?: RunState; stop?: string; since: number; abort: AbortController; calls?: Call[] } | undefined;
   let work: Promise<void> = Promise.resolve();
   let frame = 0;
-  const busy = new Set<Busy>();
+  let ticker: NodeJS.Timeout | undefined;
+  const feed = new Feed();
+  const sides = new Map<string, { abort: AbortController; done: Promise<void> }>();
+  let sideCount = 0;
   /** The welcome stays on screen, with its critters moving, until your first key. */
   let live: { beat: number; shown: string; timer: NodeJS.Timeout } | undefined;
-  let testGuess: string | undefined;
   const listCommands = () =>
     commandList({
       repo,
@@ -61,24 +84,36 @@ export async function shell(options: ShellOptions): Promise<void> {
     });
   const commands = listCommands();
 
+  const working = (): Seat[] => feed.running().filter((s) => s.role !== "side");
+
+  /** Tokens counted so far, including calls that have not finished. */
+  function tokens(run: NonNullable<typeof running>): number {
+    const going = working().reduce((sum, s) => (s.usage ? addUsage(sum, s.usage) : sum), noUsage());
+    const done = run.state ? tokensOf(run.state) : totalTokens((run.calls ?? []).reduce((sum, c) => addUsage(sum, c.usage), noUsage()));
+    return done + totalTokens(going);
+  }
+
+  const helpers = (width: number) =>
+    feed
+      .running()
+      .filter((s) => s.role === "side")
+      .map((s) => `  ${paint("blue", s.key, true)} ${paint("gray", fit(`${shortModel(s.model)} ${clock(Date.now() - s.since)}: ${clean(s.doing)}`, width - s.key.length - 4))}`);
+
   function view(width: number): View {
     const state = running?.state;
     const crew = settings.workers.length;
-    const right = `${shortModel(settings.planner)} + ${crew} critter${crew === 1 ? "" : "s"}`;
-    if (pendingGoal !== undefined) {
-      const likely = testGuess;
-      const placeholder = likely ? `${likely}  (Tab to use it, or Enter for none)` : "such as npm test, or press Enter for none";
-      return { status: [], placeholder, suggestion: likely, asking: true, hint: "How should we check the work?", right };
+    const right = `${mode} mode  ${shortModel(settings.planner)} + ${crew} critter${crew === 1 ? "" : "s"}`;
+    if (!running) {
+      return { banner: live?.shown.split("\n"), status: helpers(width), placeholder: ASKS[mode], asking: false, hint: "/ for commands, shift+tab for modes", right };
     }
-    if (!running) return { banner: live?.shown.split("\n"), status: [], placeholder: "what are we zooming on?", asking: false, hint: "/ for commands", right };
     const elapsed = Date.now() - running.since;
     const tasks = state?.tasks ?? [];
     const waiting = tasks.find((t) => t.status === "waiting");
-    const facts = [clock(elapsed), `${thousands(state ? tokensOf(state) : 0)} tokens`, running.stop ? "stopping..." : "esc stops"];
-    const rows = stage({ busy: [...busy], tasks, elapsed, frame, facts: facts.join(", ") }, width, paint, color);
+    const facts = [clock(elapsed), `${thousands(tokens(running))} tokens`, running.stop ? "stopping..." : "esc stops"];
+    const rows = stage({ busy: working(), tasks, elapsed, frame, facts: facts.join(", ") }, width, paint, color);
     return {
-      status: rows,
-      placeholder: waiting ? `/answer ${waiting.id} your answer` : "/status, /answer or /stop",
+      status: [...rows, ...helpers(width)],
+      placeholder: waiting ? `/answer ${waiting.id} your answer` : "/windows, /agent, /status or /stop",
       asking: Boolean(waiting),
       hint: "/ for commands",
       right,
@@ -92,10 +127,12 @@ export async function shell(options: ShellOptions): Promise<void> {
     commands,
     view,
     touched: () => settle(),
+    cycle: () => (mode = MODES[(MODES.indexOf(mode) + 1) % MODES.length]),
     submit: (line) => void handle(line).catch((error: Error) => screen.print(problem(columns(), paint, error.message))),
     interrupt: () => {
-      if (!running) return false;
-      stop();
+      if (running) stop();
+      else if (sides.size) for (const side of sides.values()) side.abort.abort();
+      else return false;
       return true;
     },
   });
@@ -106,6 +143,17 @@ export async function shell(options: ShellOptions): Promise<void> {
   const greeting = (beat?: number) => welcome({ project: repo, lead: settings.planner, workers: settings.workers, reviewer: settings.reviewer, effort: settings.effort, test, setup, suggests: setup ? undefined : projectSuggests(repo).setup, folder: existsSync(join(repo, FOLDER)) }, columns(), paint, color, beat);
   /** Moving needs the whole welcome on screen, with the input under it. */
   const fits = (text: string) => text.split("\n").length + 6 <= (output.rows || 30);
+
+  /** Keeps the clocks and the loader moving while anyone is working. */
+  function tick(): void {
+    ticker ??= setInterval(() => {
+      frame++;
+      screen.refresh();
+      if (running || sides.size) return;
+      clearInterval(ticker);
+      ticker = undefined;
+    }, 120);
+  }
 
   /** Freezes the welcome where it is, as ordinary output. */
   function settle(): void {
@@ -132,41 +180,64 @@ export async function shell(options: ShellOptions): Promise<void> {
     screen.refresh();
   }
 
+  const permit = async (path: string, about: string) =>
+    (await screen.ask({
+      header: "Outside this project",
+      question: `Let the team read a copy of ${path}? (${about})`,
+      options: [
+        { label: "No", description: "nothing is shared" },
+        { label: YES, description: "copied for this run only" },
+      ],
+    })) === YES;
+
+  /** Asked once there is work, so a plain question never gets this. */
+  async function howToCheck(): Promise<{ test?: string } | false> {
+    if (testDecided) return { test };
+    const suggested = projectSuggests(repo).test;
+    const answer = await screen.ask({
+      header: "Before the workers start",
+      question: "How should I test the work?",
+      options: [
+        // First, so that Enter never runs a command you have not read.
+        { label: NO_TESTS, description: "the critic is the only check" },
+        ...detected(repo).test.slice(0, 3).map((command) => ({ label: command, description: command === suggested ? "suggested by this project's file" : "run after every task" })),
+      ],
+    });
+    if (answer === undefined) return false;
+    [test, testDecided] = [answer === NO_TESTS ? undefined : answer, true];
+    return { test };
+  }
+
   async function drive(state: RunState): Promise<void> {
     const run = running!;
     run.state = state;
     const used = { ...config(), ...state.commands };
-    const ticker = setInterval(() => {
-      frame++;
-      screen.refresh();
-    }, 120);
+    tick();
     try {
       await execute(state, {
         config: used,
         adapters: makeAdapters(used, state.id),
+        feed,
+        signal: run.abort.signal,
+        permit,
+        ready: howToCheck,
         log: (line) => {
           const told = event(line, columns(), paint, (id) => state.tasks.find((t) => t.id === id));
           if (told) screen.print(told);
         },
-        busy: (who) => {
-          const entry = { ...who, since: Date.now() };
-          busy.add(entry);
-          screen.refresh();
-          return () => busy.delete(entry);
-        },
         stopped: () => run.stop,
       });
     } finally {
-      clearInterval(ticker);
       running = undefined;
-      busy.clear();
+      screen.dismiss();
     }
     screen.print(summary(state, columns(), paint, Date.now() - run.since));
   }
 
   /** Only one run at a time. Errors are shown, never thrown at the prompt. */
   function launch(open: () => Promise<RunState>): void {
-    running = { since: Date.now() };
+    feed.clear();
+    running = { since: Date.now(), abort: new AbortController() };
     work = open()
       .then(drive)
       .catch((error: Error) => {
@@ -175,15 +246,132 @@ export async function shell(options: ShellOptions): Promise<void> {
       });
   }
 
-  function startGoal(goal: string): void {
+  function startGoal(goal: string, loop: boolean, calls: Call[] = []): void {
     launch(async () => {
-      const dirty = await tryGit(repo, "status", "--porcelain");
+      // A spec you just saved is not work left out: its text is in the goal.
+      const dirty = await tryGit(repo, "status", "--porcelain", "--", ".", ":(exclude).kanmuru/specs");
       if (dirty.stdout.trim()) warn("Uncommitted changes are not included: workers start from your last commit.");
       const state = await createRun(repo, goal);
       state.commands = { test, setup };
+      // What the spec cost belongs to the run that builds it.
+      state.calls.push(...calls);
+      if (loop) state.loop = { round: 1, max: settings.limits.rounds };
       saveState(state);
       return state;
     });
+  }
+
+  /** Plan mode: questions until there is a spec, then you choose what happens to it. */
+  function planGoal(goal: string): void {
+    feed.clear();
+    settings = config();
+    const run = { since: Date.now(), abort: new AbortController(), calls: [] as Call[], stop: undefined as string | undefined };
+    running = run;
+    tick();
+    const id = `plan-${newRunId()}`;
+    const used = settings;
+    const talk = async () => {
+      const adapters = makeAdapters(used, id);
+      const ask = (prompt: string, sessionId?: string) =>
+        direct({ config: used, adapters, repo, id, role: "plan", model: used.planner, prompt, sessionId, key: "lead", title: goal, feed, signal: run.abort.signal, onCall: (call) => run.calls.push(call) });
+      const question = (q: Question) => screen.ask(q);
+      let sessionId: string | undefined;
+      let change: string | undefined;
+      for (;;) {
+        const made = await interview({ goal, notes: notes(repo, "lead"), ask, question, sessionId, change });
+        if (!made) return void say("Dropped the spec. Nothing was written.");
+        sessionId = made.sessionId;
+        screen.print(said(columns(), paint, "here's the spec"));
+        show(made.spec);
+        const next = await screen.ask({
+          header: "Spec ready",
+          question: "What now?",
+          options: [
+            { label: "Build it", description: "the team starts on this spec" },
+            { label: "Change something", description: "tell the boss what is off" },
+            { label: "Just save it", description: "keep the file, build later" },
+          ],
+        });
+        if (next === "Change something" || (next && next !== "Build it" && next !== "Just save it")) {
+          change = next === "Change something" ? await screen.ask({ question: "What should change?", options: [] }) : next;
+          if (change) continue;
+        }
+        const path = saveSpec(repo, goal, made.spec);
+        screen.print(note(columns(), paint, `Saved ${path}`, "done"));
+        if (next === "Build it") return void startGoal(`Build this spec, saved at ${path}.\n\n${made.spec}`, false, run.calls);
+        return;
+      }
+    };
+    work = talk()
+      .catch((error: Error) => void screen.print(run.stop ? note(columns(), paint, "Stopped planning.", "stop") : problem(columns(), paint, error.message)))
+      .then(async () => {
+        // "Build it" has already started the next thing.
+        if (running === run) running = undefined;
+        else await work;
+      });
+  }
+
+  function begin(goal: string, how: Mode = mode): void {
+    if (how === "plan") return planGoal(goal);
+    startGoal(goal, how === "loop");
+  }
+
+  /** A sub-agent: looks into one thing, on the side, while you carry on. */
+  function send(job: string): void {
+    const [first, ...others] = job.split(" ");
+    const named = /^(claude|opencode):\S+$/.test(first);
+    const model = named ? first : settings.workers[0];
+    const asked = named ? others.join(" ").trim() : job;
+    if (!asked) return warn("Use: /agent [claude:haiku] what to look into");
+    const key = `a${++sideCount}`;
+    const abort = new AbortController();
+    const used = { ...config(), fallback: model };
+    const id = `agent-${newRunId()}`;
+    const prompt = `You are a helper sent to look into one thing in this project. Read what you need. You cannot change files or run commands. Reply with what you found, short and concrete.\n\nJob: ${asked}`;
+    const done = Promise.resolve()
+      .then(() => direct({ config: used, adapters: makeAdapters(used, id), repo, id, role: "side", model, prompt, key, title: asked, feed, signal: abort.signal }))
+      .then((result) => {
+        if (!result.ok) return screen.print(problem(columns(), paint, `${key} (${shortModel(model)}) did not finish: ${result.error}`));
+        screen.print(note(columns(), paint, `${key} (${shortModel(model)}) is back: ${fit(asked, 60)}`, "chat"));
+        show(result.text);
+      })
+      .catch((error: Error) => screen.print(problem(columns(), paint, error.message)))
+      .finally(() => sides.delete(key));
+    sides.set(key, { abort, done });
+    screen.print(note(columns(), paint, `Sent ${key} (${shortModel(model)}) off to look. /agents or /windows to watch.`, "start"));
+    tick();
+  }
+
+  function agents(): void {
+    if (!feed.seats.length) return say("Nobody has worked yet. /agent sends a helper off.");
+    const rows = feed.seats.map((s) => {
+      const state = s.ended === undefined ? `${clock(Date.now() - s.since)}, ${clean(s.doing)}` : s.ok ? "done" : "stopped";
+      return `${s.key.padEnd(10)} ${shortModel(s.model).padEnd(16)} ${fit(state, 34).padEnd(34)} ${clean(s.title)}`;
+    });
+    show(rows.map((row) => fit(row, columns() - 3)).join("\n"));
+  }
+
+  function watch(): void {
+    let focus = 0;
+    screen.takeover(
+      (width, rows) => windows({ feed, columns: width, rows, focus }, paint),
+      (name, str) => {
+        if (name === "escape" || str === "q") return true;
+        if (/^[0-9]$/.test(str)) focus = Number(str);
+        else if (str === "x" && focus) panes(feed)[focus - 1]?.stop();
+        return false;
+      },
+    );
+  }
+
+  function skip(who: string): void {
+    const going = feed.running();
+    const seat = who
+      ? going.find((s) => s.key === who || s.key === `#${who}` || String(s.task) === who)
+      : [...going].filter((s) => s.role !== "side").sort((a, b) => a.heard - b.heard)[0];
+    if (!seat) return say("Nobody to skip.");
+    warn(`Skipping ${shortModel(seat.model)} on ${seat.key}.`);
+    seat.stop();
   }
 
   function lastRun(): RunState {
@@ -197,7 +385,8 @@ export async function shell(options: ShellOptions): Promise<void> {
     if (running.stop) return;
     running.stop = "you stopped it";
     warn("Stopping...");
-    killAll();
+    running.abort.abort();
+    screen.dismiss();
   }
 
   async function command(line: string): Promise<void> {
@@ -209,12 +398,37 @@ export async function shell(options: ShellOptions): Promise<void> {
       case "exit":
       case "quit":
         if (running) stop();
+        for (const side of sides.values()) side.abort.abort();
+        killAll();
         return screen.close();
       case "clear":
         screen.wipe();
         return banner();
       case "stop":
+        if (!running && sides.size) {
+          for (const side of sides.values()) side.abort.abort();
+          return warn("Stopping your sub-agents...");
+        }
         return stop();
+      case "mode":
+        mode = MODES.find((m) => m === rest) ?? MODES[(MODES.indexOf(mode) + 1) % MODES.length];
+        return say(`Mode ${ABOUT[mode]}.`);
+      case "plan":
+      case "loop":
+        if (!rest) {
+          mode = name;
+          return say(`Mode ${ABOUT[mode]}.`);
+        }
+        if (running) return say("A run is going. Wait for it, or /stop.");
+        return begin(rest, name);
+      case "agent":
+        return send(rest);
+      case "agents":
+        return agents();
+      case "windows":
+        return watch();
+      case "skip":
+        return skip(rest);
       case "test":
         if (rest) [test, testDecided] = [rest, true];
         return say(`Test command: ${test ?? "none"}`);
@@ -243,18 +457,21 @@ export async function shell(options: ShellOptions): Promise<void> {
       }
       case "diff": {
         const state = lastRun();
-        if (!state.isGit) return show("Not a git project: changes were copied directly to your folder.");
-        return show((await git(repo, "diff", "--stat", `${state.base}..${state.branch}`)) || "No changes.");
+        if (!state.branch) return show("That run changed nothing.");
+        return show((await git(gitHome(state), "diff", "--stat", `${state.base}..${state.branch}`)) || "No changes.");
       }
       case "take": {
         if (running) return say("Wait for the run to finish.");
         const state = lastRun();
-        if (!state.isGit) return screen.print(note(columns(), paint, "Changes are already in your folder. Nothing to merge.", "done"));
+        if (state.isGit === false) return screen.print(note(columns(), paint, "Changes are already in your folder. Nothing to merge.", "done"));
         const merged = await tryGit(repo, "merge", "--ff-only", state.branch);
         if (merged.code === 0) return screen.print(note(columns(), paint, `Merged ${state.branch}. Nothing was pushed.`, "done"));
         return screen.print(problem(columns(), paint, `Git would not merge it:\n${(merged.stderr || merged.stdout).trim()}`));
       }
       case "init":
+        // New files in your checkout would stop the run.
+        if (running) return say("Wait for the run to finish.");
+      // falls through
       case "usage":
       case "config":
       case "models":
@@ -282,33 +499,12 @@ export async function shell(options: ShellOptions): Promise<void> {
     }
   }
 
-  /** Starts on a goal, first asking how to test it if that is not settled. */
-  function begin(goal: string): void {
-    if (!testDecided) {
-      pendingGoal = goal;
-      testGuess = detected(repo).test[0];
-      return warn("How should I test the work? Type a command, or press Enter for no tests.");
-    }
-    startGoal(goal);
-  }
-
   async function handle(line: string): Promise<void> {
     const text = line.trim();
-    if (pendingGoal !== undefined && !text.startsWith("/")) {
-      const goal = pendingGoal;
-      pendingGoal = undefined;
-      [test, testDecided] = [text || undefined, true];
-      screen.print(said(columns(), paint, text || "no tests"));
-      return startGoal(goal);
-    }
     if (!text) return;
     screen.print(said(columns(), paint, text));
-    if (text.startsWith("/")) {
-      // Any command drops the unanswered question.
-      pendingGoal = undefined;
-      return command(text);
-    }
-    if (running) return say("A run is going. Use /status, /answer or /stop.");
+    if (text.startsWith("/")) return command(text);
+    if (running) return say("A run is going. /agent asks a side question, /windows watches, /stop stops it.");
     begin(text);
   }
 
@@ -317,5 +513,6 @@ export async function shell(options: ShellOptions): Promise<void> {
   banner();
   await screen.closed;
   clearInterval(live?.timer);
-  await work;
+  clearInterval(ticker);
+  await Promise.all([work, ...[...sides.values()].map((s) => s.done)]);
 }

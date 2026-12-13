@@ -3,6 +3,7 @@
  * The footer is erased and drawn again, so the terminal keeps normal scrollback.
  */
 import { emitKeypressEvents, type Key } from "node:readline";
+import type { Question } from "../interview.ts";
 import { charWidth, clean, fit, pad, printable, width, wrap, type Paint } from "./style.ts";
 
 const ESC = String.fromCharCode(27);
@@ -70,7 +71,30 @@ export interface ScreenOptions {
   touched?: () => void;
   /** Stops the running work. False when nothing is running. */
   interrupt: () => boolean;
+  /** Shift+Tab. */
+  cycle?: () => void;
 }
+
+/** A question waiting for you, drawn in place of the input. */
+interface Asking {
+  q: Question;
+  at: number;
+  chosen: Set<number>;
+  /** Writing your own answer. */
+  typing: boolean;
+  /** What was in the input before the question took it over. */
+  draft: string[];
+  done: (answer?: string) => void;
+}
+
+interface Full {
+  draw: (columns: number, rows: number) => string[];
+  /** True leaves the full view. */
+  key: (name: string, str: string) => boolean;
+  timer: NodeJS.Timeout;
+}
+
+const OWN = "Type your own answer";
 
 export class Screen {
   readonly closed: Promise<void>;
@@ -95,6 +119,10 @@ export class Screen {
   private pasting = false;
   private lastKey = "";
   private leaving?: NodeJS.Timeout;
+  private asking?: Asking;
+  private queue: Promise<unknown> = Promise.resolve();
+  private full?: Full;
+  private held: string[] = [];
 
   constructor(options: ScreenOptions) {
     this.options = options;
@@ -119,8 +147,66 @@ export class Screen {
     this.refresh();
   }
 
+  /** Asks with a list to pick from. Undefined means you backed out. */
+  ask(q: Question): Promise<string | undefined> {
+    const run = () =>
+      new Promise<string | undefined>((resolve) => {
+        if (!this.open) return resolve(undefined);
+        this.leaveFull();
+        const draft = this.text;
+        this.text = [];
+        this.at = 0;
+        this.asking = {
+          q,
+          at: 0,
+          chosen: new Set(),
+          typing: q.options.length === 0,
+          draft,
+          done: (answer) => {
+            this.asking = undefined;
+            this.set(draft.join(""));
+            this.edited();
+            resolve(answer);
+            this.refresh();
+          },
+        };
+        this.refresh();
+      });
+    // One question at a time, in the order they came.
+    const next = this.queue.then(run);
+    this.queue = next;
+    return next;
+  }
+
+  /** Drops the open question, as if you had pressed Esc. */
+  dismiss(): void {
+    this.asking?.done(undefined);
+  }
+
+  /** Shows `draw` over the whole window until `key` says to leave. */
+  takeover(draw: Full["draw"], key: Full["key"]): void {
+    if (!this.open || this.full) return;
+    this.options.output.write(`${this.erase()}${ESC}[?1049h`);
+    const timer = setInterval(this.refresh, 150);
+    timer.unref();
+    this.full = { draw, key, timer };
+    this.refresh();
+  }
+
+  private leaveFull(): void {
+    if (!this.full) return;
+    clearInterval(this.full.timer);
+    this.full = undefined;
+    this.options.output.write(`${ESC}[?1049l`);
+    const held = this.held.splice(0);
+    if (held.length) this.print(held.join("\n"));
+    else this.refresh();
+  }
+
   close = (): void => {
     if (!this.open) return;
+    this.leaveFull();
+    this.dismiss();
     this.options.output.write(this.erase());
     this.open = false;
     clearTimeout(this.leaving);
@@ -135,6 +221,7 @@ export class Screen {
   };
 
   private restore = (): void => {
+    if (this.full) this.options.output.write(`${ESC}[?1049l`);
     this.options.input.setRawMode?.(false);
     this.options.output.write(`${ESC}[?2004l${ESC}[?25h`);
   };
@@ -142,6 +229,7 @@ export class Screen {
   /** Adds text to the scrolling part. */
   print(block: string): void {
     if (!this.open) return;
+    if (this.full) return void this.held.push(block);
     const erase = this.erase();
     const rows = block.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(width(line) / this.columns)), 0);
     this.top = Math.min((this.options.output.rows || 30) - 1, this.top + rows);
@@ -150,9 +238,114 @@ export class Screen {
 
   refresh = (): void => {
     if (!this.open) return;
+    if (this.full) {
+      const lines = this.full.draw(this.columns, this.options.output.rows || 30);
+      return void this.options.output.write(`${ESC}[?2026h${ESC}[?25l${ESC}[H${lines.map((line) => `${line}${ESC}[K`).join("\n")}${ESC}[J${ESC}[?2026l`);
+    }
     const erase = this.erase();
     this.write(erase + this.frame());
   };
+
+  /** The question's box: what is asked, the choices, and where the cursor sits. */
+  private questionBox(size: number, height: number): { lines: string[]; row: number; col: number; hint: string } {
+    const { paint } = this.options;
+    const asking = this.asking!;
+    const { q } = asking;
+    const inner = size - 4;
+    const edge = (text: string) => paint("blue", text);
+    const line = (text = "") => `${edge("│")} ${pad(text, inner)} ${edge("│")}`;
+    const title = q.header ? ` ${fit(clean(q.header), inner - 4)} ` : "";
+    const body: string[] = [...wrap(clean(q.question), inner).slice(0, 8).map((text) => paint("amber", text, true))];
+    let row = 0;
+    let col = 0;
+    let hint: string;
+    if (asking.typing) {
+      const typed = this.text.join("").replace(/\n/g, " ");
+      // Keep the end in view when the answer is longer than the box.
+      const chars = [...typed];
+      const from = Math.max(0, this.at - (inner - 3));
+      body.push("", `${paint("blue", "ϟ", true)} ${fit(chars.slice(from).join(""), inner - 2)}`);
+      row = body.length - 1;
+      col = 4 + width(chars.slice(from, this.at).join(""));
+      hint = q.options.length ? "enter sends · esc back to the choices" : "enter sends · esc skips";
+    } else {
+      const labels = [...q.options, { label: OWN, description: undefined }];
+      // Descriptions go first when the window is short.
+      const room = height - body.length - labels.length - 8;
+      const explain = room >= labels.length;
+      body.push("");
+      labels.forEach((option, i) => {
+        const on = i === asking.at;
+        const box = q.multiSelect && i < q.options.length ? (asking.chosen.has(i) ? "[x] " : "[ ] ") : "";
+        const text = fit(`${i + 1}. ${box}${clean(option.label)}`, inner - 2);
+        if (on) row = body.length;
+        body.push(`${on ? paint("amber", "▸ ", true) : "  "}${paint(on ? "blue" : "gray", text, on)}`);
+        if (explain && option.description) body.push(paint("gray", `     ${fit(clean(option.description), inner - 5)}`));
+      });
+      col = 4;
+      hint = q.multiSelect ? "↑↓ move · space ticks · enter confirms · esc skips" : "↑↓ or a number · enter picks · esc skips";
+    }
+    const top = `${edge("╭─")}${paint("blue", title, true)}${edge(`${"─".repeat(Math.max(0, size - 3 - width(title)))}╮`)}`;
+    return { lines: [top, ...body.map(line), edge(`╰${"─".repeat(size - 2)}╯`)], row: row + 1, col, hint };
+  }
+
+  private questionFrame(): string {
+    const { paint, output } = this.options;
+    const size = this.columns - 1;
+    const height = output.rows || 30;
+    const view = this.options.view(size);
+    const box = this.questionBox(size, height);
+    const status = view.status.slice(0, Math.max(0, height - box.lines.length - 4));
+    const content = ["", ...status, ...(status.length ? [""] : []), ...box.lines, `  ${paint("gray", fit(box.hint, size - 2))}`];
+    const gap = output.rows ? Math.max(0, height - this.top - content.length) : 0;
+    if (output.rows) this.top = Math.max(0, Math.min(this.top, height - content.length));
+    const lines = [...Array<string>(gap).fill(""), ...content];
+    this.widths = lines.map(width);
+    this.cursorRow = gap + 1 + status.length + (status.length ? 1 : 0) + box.row;
+    this.cursorCol = box.col;
+    this.drawn = true;
+    const up = lines.length - 1 - this.cursorRow;
+    return `${lines.join("\n")}${up ? `${ESC}[${up}A` : ""}\r${ESC}[${this.cursorCol}C`;
+  }
+
+  /** True when the key belonged to the question. */
+  private answerKey(name: string, str: string | undefined, ctrl: boolean): boolean {
+    const asking = this.asking!;
+    const { q } = asking;
+    const enter = name === "return" || name === "enter";
+    if (ctrl && name === "c") asking.done(undefined);
+    else if (name === "escape") {
+      if (asking.typing && q.options.length) {
+        asking.typing = false;
+        this.set("");
+      } else asking.done(undefined);
+    } else if (asking.typing) {
+      if (!enter) return false;
+      const answer = this.text.join("").trim();
+      if (answer) asking.done(answer);
+    } else {
+      const count = q.options.length + 1;
+      const digit = str && /^[1-9]$/.test(str) ? Number(str) - 1 : -1;
+      if (name === "up") asking.at = (asking.at + count - 1) % count;
+      else if (name === "down") asking.at = (asking.at + 1) % count;
+      else if (digit >= 0 && digit < count) {
+        asking.at = digit;
+        if (digit === count - 1) asking.typing = true;
+        else if (q.multiSelect) asking.chosen.has(digit) ? asking.chosen.delete(digit) : asking.chosen.add(digit);
+        else asking.done(q.options[digit].label);
+      } else if (name === "space" && q.multiSelect && asking.at < q.options.length) {
+        asking.chosen.has(asking.at) ? asking.chosen.delete(asking.at) : asking.chosen.add(asking.at);
+      } else if (enter) {
+        if (asking.at === count - 1) asking.typing = true;
+        else if (q.multiSelect) {
+          const picked = asking.chosen.size ? [...asking.chosen].sort((a, b) => a - b) : [asking.at];
+          asking.done(picked.map((i) => q.options[i].label).join(", "));
+        } else asking.done(q.options[asking.at].label);
+      }
+    }
+    this.refresh();
+    return true;
+  }
 
   /** The footer goes first: terminals keep cleared text in scrollback. */
   wipe(): void {
@@ -235,6 +428,7 @@ export class Screen {
   }
 
   private frame(): string {
+    if (this.asking) return this.questionFrame();
     const { paint, output } = this.options;
     const size = this.columns - 1;
     const height = output.rows || 30;
@@ -383,6 +577,10 @@ export class Screen {
     const name = key?.name ?? "";
     const previous = this.lastKey;
     this.lastKey = name;
+    if (this.full) {
+      if ((key?.ctrl && name === "c") || this.full.key(name, str ?? "")) return this.leaveFull();
+      return this.refresh();
+    }
     if (name === "paste-start") return void (this.pasting = true);
     if (name === "paste-end") {
       this.pasting = false;
@@ -394,13 +592,22 @@ export class Screen {
       else if (str) this.insert(str === "\t" ? "  " : str.replace(/[\u0000-\u001f\u007f]/g, ""));
       return;
     }
+    // The second half of a CRLF is not a second Enter.
+    if (this.asking && !(name === "enter" && previous === "return") && this.answerKey(name, str, Boolean(key?.ctrl))) return;
+    if (name === "tab" && key?.shift && !this.asking) {
+      this.options.cycle?.();
+      return this.refresh();
+    }
     if (name === "return" || name === "enter") {
+      // Only a typed answer gets this far while a question is open.
+      if (this.asking) return;
       if (key?.ctrl && !key.meta) return this.insert("\n");
       if (name === "return") return this.send();
       return previous === "return" ? undefined : this.send();
     }
 
-    const found = this.menu().items;
+    const found = this.asking ? [] : this.menu().items;
+    if (this.asking && (name === "tab" || name === "up" || name === "down")) return;
     if (key?.ctrl && !key.meta) {
       if (name === "c") this.interrupted();
       else if (name === "d" && !this.text.length) return this.close();
@@ -426,7 +633,7 @@ export class Screen {
       else this.options.interrupt();
     } else if (name === "tab") {
       this.accept();
-    } else if (name === "right" && this.at === this.text.length) {
+    } else if (name === "right" && this.at === this.text.length && !this.asking) {
       this.accept();
     } else if (name === "up") {
       if (found.length) {

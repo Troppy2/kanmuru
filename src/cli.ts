@@ -10,6 +10,7 @@ import { killAll, runProcess } from "./proc.ts";
 import { report, status, usageReport } from "./report.ts";
 import { createRun, execute } from "./runner.ts";
 import { initProject } from "./project.ts";
+import { refuse } from "./refs.ts";
 import { allSkills, availableSkills, readSkill } from "./skills.ts";
 import { allRuns, latestRun, runDir, saveState, writeAnswer } from "./store.ts";
 import { clean } from "./ui/style.ts";
@@ -19,6 +20,7 @@ const HELP = `kanmuru: Claude leads, smaller models do the work.
 
   kanmuru                        open a session: type goals, watch the work
   kanmuru run "goal" [--test "npm test"] [--setup "npm ci"] [--no-test]
+                     [--loop] [--read <folder outside the project>]
   kanmuru status                 what is happening now
   kanmuru report                 done, waiting, failed, tokens
   kanmuru usage                  tokens, cost and savings across all runs
@@ -137,6 +139,8 @@ export async function main(argv: string[], out: Say = (line) => console.log(line
       test: { type: "string" },
       setup: { type: "string" },
       "no-test": { type: "boolean" },
+      loop: { type: "boolean" },
+      read: { type: "string", multiple: true },
       for: { type: "string", default: "workers" },
       help: { type: "boolean", short: "h" },
     },
@@ -166,9 +170,16 @@ export async function main(argv: string[], out: Say = (line) => console.log(line
       if (proposed && !config.setup) say(`Not run: this project's file suggests --setup "${proposed}".`);
       const dirty = await tryGit(repo, "status", "--porcelain");
       if (dirty.stdout.trim()) say("Note: uncommitted changes are not included. Workers start from the last commit.");
+      const refs = (values.read ?? []).map((folder) => resolve(folder));
+      for (const folder of refs) {
+        const why = refuse(folder);
+        if (why) throw new Error(`Cannot share ${folder}: ${why}.`);
+      }
       const state = await createRun(repo, a);
       // Saved so `resume` uses the same commands.
       state.commands = { test: config.test, setup: config.setup };
+      if (refs.length) state.refs = refs;
+      if (values.loop) state.loop = { round: 1, max: config.limits.rounds };
       saveState(state);
       return work(state, config, say);
     }

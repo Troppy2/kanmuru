@@ -139,14 +139,15 @@ export function welcome(info: Welcome, columns: number, paint: Paint, color: boo
     // A project can bring its own command, so show it before anything runs.
     ...(info.setup ? [words(`sets up with ${clean(info.setup)}`)] : []),
     ...(info.suggests ? [words(`this project suggests /setup ${clean(info.suggests)}`)] : []),
+    words("/plan writes a spec, /loop keeps going, /windows shows everyone"),
     words("/model swaps a critter, /effort sets how hard they think"),
     ...(info.folder === false ? [words("/init gives this project a .kanmuru folder")] : []),
   ];
-  const edge = (text: string) => paint(ACCENT, text);
+  const edge = (text: string) => paint("blue", text);
   const title = ` ${fit("Kanmuru · the boss plans, the critters type.", size - 6)} `;
   const inside = (text: string) => `${edge("│")} ${pad(text, room)} ${edge("│")}`;
   return [
-    `${edge("╭─")}${paint(ACCENT, title, true)}${edge(`${"─".repeat(Math.max(0, size - 3 - width(title)))}╮`)}`,
+    `${edge("╭─")}${paint("blue", title, true)}${edge(`${"─".repeat(Math.max(0, size - 3 - width(title)))}╮`)}`,
     inside(""),
     ...lineup(crewOf(info), room, paint, color, beat).map(inside),
     edge(`├${"─".repeat(size - 2)}┤`),
@@ -161,6 +162,8 @@ export interface Busy {
   model: string;
   task?: number;
   since: number;
+  /** When it last made a sound. */
+  heard?: number;
 }
 
 export interface Stage {
@@ -196,7 +199,8 @@ export function stage(s: Stage, columns: number, paint: Paint, color: boolean): 
   ];
   const under = " ".repeat(13);
   if (!s.tasks.length) {
-    const what = lead ? `${shortModel(lead.model)} is on the plan` : "getting ready";
+    const silent = lead?.heard ? Math.round((Date.now() - lead.heard) / 1000) : 0;
+    const what = lead ? `${shortModel(lead.model)} is on the plan${silent >= 30 ? `, quiet ${silent}s (/skip to move on)` : ""}` : "getting ready";
     return [...head, `${under}${paint("gray", fit(what, columns - 14))}`];
   }
   // Keep the unfinished part in view when the list is long.
@@ -206,9 +210,12 @@ export function stage(s: Stage, columns: number, paint: Paint, color: boolean): 
   const rows = s.tasks.slice(first, first + room).map((t) => {
     const [mark, tone] = MARKS[t.status];
     const who = t.status === "working" ? shortModel(t.model) : "";
-    const title = fit(clean(t.title), Math.max(8, columns - 17 - (who ? who.length + 2 : 0)));
+    const heard = t.status === "working" ? s.busy.find((b) => b.task === t.id)?.heard : undefined;
+    const silent = heard ? Math.round((Date.now() - heard) / 1000) : 0;
+    const quiet = silent >= 30 ? `quiet ${silent}s` : "";
+    const title = fit(clean(t.title), Math.max(8, columns - 17 - (who ? who.length + 2 : 0) - (quiet ? quiet.length + 2 : 0)));
     const text = t.status === "done" ? paint("gray", title) : bold(t.status === "working", title);
-    return `${under}${paint(tone, mark, true)} ${text}${who ? `  ${named(paint, t.model)}` : ""}`;
+    return `${under}${paint(tone, mark, true)} ${text}${who ? `  ${named(paint, t.model)}` : ""}${quiet ? `  ${paint("amber", quiet)}` : ""}`;
   });
   const hidden = s.tasks.length - rows.length;
   return [...head, ...rows, ...(hidden > 0 ? [`${under}${paint("gray", `and ${hidden} more`)}`] : [])];
@@ -253,6 +260,10 @@ export function event(line: string, columns: number, paint: Paint, task: (id: nu
   let m: RegExpMatchArray | null;
   if ((m = line.match(/^planning with (.*)/))) return tell("plan", `${shortModel(m[1])} is putting on the thinking cap`);
   if ((m = line.match(/^reading your open GitHub issues/))) return tell("look", "Peeking at your GitHub issues");
+  if ((m = line.match(/^reading a copy of (.*)/))) return tell("look", "Reading a copy, not the real thing", m[1]);
+  if ((m = line.match(/^loop round (\d+): /))) return tell("look", `Round ${m[1]} done. Are we there yet?`);
+  if ((m = line.match(/^goal met: (.*)/s))) return tell("done", "Goal met", m[1]);
+  if ((m = line.match(/^(\S+) went quiet, so (\S+) is stepping in/))) return tell("bounce", `${shortModel(m[1])} went quiet`, `${shortModel(m[2])} is stepping in`);
   // The checklist by the spinner already lists the plan.
   if ((m = line.match(/^planned (\d+): /))) return m[1] === "1" ? quiet("got a plan, here we go") : "";
   if ((m = line.match(/^task (\d+) on (\S+): (.*)/s))) return tell("start", `${shortModel(m[2])} yoinked #${m[1]}`, m[3]);
@@ -299,8 +310,11 @@ export function summary(state: RunState, columns: number, paint: Paint, ms?: num
   out.push(...table(state, columns, paint));
   if (state.tasks.some((t) => t.status === "waiting" || t.status === "failed")) {
     out.push("", `  ${paint("amber", "Reply with /answer <task> your answer")}`);
+  } else if (done && state.isGit === false) {
+    out.push("", paint("gray", "  The changes are in your folder."), `  ${paint("blue", "/diff")} to peek.`);
   } else if (done) {
     out.push("", paint("gray", `  It's on branch ${state.branch}. Nothing got pushed.`), `  ${paint("blue", "/diff")} to peek, ${paint("blue", "/take")} to merge it in.`);
   }
+  if (state.loop?.done) out.push("", ...wrap(clean(state.loop.done), columns - 3).map((line) => `  ${line}`));
   return out.join("\n");
 }

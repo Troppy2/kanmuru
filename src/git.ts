@@ -28,8 +28,9 @@ export async function addWorktree(repo: string, path: string, branch: string, fr
 /** Stages everything, then lists what differs from `from`. */
 export async function stagedChanges(worktree: string, from: string): Promise<string[]> {
   await git(worktree, "add", "-A");
-  const out = await git(worktree, "diff", "--cached", "--name-only", "--no-renames", from);
-  return out ? out.split("\n") : [];
+  // -z keeps names with unusual characters exactly as they are.
+  const out = await git(worktree, "diff", "--cached", "--name-only", "--no-renames", "-z", from);
+  return out.split("\0").filter(Boolean);
 }
 
 export async function commitStaged(worktree: string, message: string): Promise<void> {

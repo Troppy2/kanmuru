@@ -470,9 +470,8 @@ test("shell access in ask mode waits for the user", async () => {
   let askedShell = true;
   const script: Script = {
     plan: [{ id: 1, title: "one", instructions: "write a.txt" }],
-    work: (request, _id, nth) => {
-      if (nth === 1) return "SHELL: echo hello\nNOTE: wants shell";
-      if (askedShell) return "SHELL: echo hello again\nNOTE: still wants shell";
+    work: (request) => {
+      if (askedShell) return "SHELL: echo hello\nNOTE: wants shell";
       write(request, "a.txt", "good\n");
       return "done";
     },

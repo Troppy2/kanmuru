@@ -12,7 +12,8 @@ you -> lead (Claude) splits the goal into tasks
        approved work lands on a kanmuru/<run> branch
 ```
 
-Your checkout is not touched and nothing is pushed.
+In a git project your checkout is not touched, and nothing is ever pushed. A plain folder
+gets the finished files copied back into it.
 
 ## Setup
 
@@ -53,14 +54,62 @@ especially with `shell` set to `allow`.
 ## Use
 
 ```
-cd your-project     # a git project with at least one commit
+cd your-project
 kanmuru
 ```
 
-Kanmuru also works on folders that are not git repos: it copies files into work folders, then copies changes back when the run finishes.
+Type what you want done and press Enter. Ctrl+Enter starts a new line. A question is
+answered straight away, with no workers. When there is work and Kanmuru does not know how
+to test it, it asks before the workers start.
 
-Type what you want done and press Enter. Ctrl+Enter inserts a newline instead of sending. If Kanmuru cannot tell how to test the project,
-it asks first: type a command, or press Enter for no tests.
+### Plain folders
+
+The folder does not have to be a git project. Kanmuru copies it into a private repository
+in `~/.kanmuru/runs/`, works there, and copies back only the files that changed. Anything
+it replaces or removes is kept in that run's `before/` folder. Nothing named `.git` is put
+in your folder. Questions work anywhere; building needs a folder under 5,000 files and
+200 MB.
+
+## Modes
+
+Shift+Tab (or `/mode`) switches between them.
+
+| Mode | What a goal does |
+|---|---|
+| build | the team gets to work |
+| plan | the lead asks you questions, writes a spec to `.kanmuru/specs/`, then asks: build it, change it, or keep it |
+| loop | rounds of work, until the lead says the goal is met (up to 5 rounds) |
+
+`/plan <goal>` and `/loop <goal>` do it once without switching. `kanmuru run --loop` is
+loop mode from the shell.
+
+Questions from Kanmuru show as a list: arrows or a number to pick, space to tick when you
+may choose several, the last line to type your own, Esc to skip.
+
+## Sub-agents and windows
+
+`/agent where do we check auth?` sends a helper to look into something while you carry on,
+even during a run. It can read, not change. Name a model to use it:
+`/agent claude:haiku ...`. `/agents` lists who has worked.
+
+`/windows` splits the screen: one pane per model with what it is writing and which files it
+opens, and a strip of who told whom what. A number zooms a pane, `x` stops that model,
+Esc goes back.
+
+## Slow or stuck models
+
+A model that says nothing for 3 minutes (`limits.idleMinutes`) is stopped. A worker's task
+moves to the next model; the lead and critic are replaced by `fallback`. A task that has
+been quiet for 30 seconds says so, and `/skip` moves on without waiting.
+
+## Reading outside the project
+
+The team can only read the project. When the lead needs something else, you are asked,
+and a copy is made for that run. Secrets (`.env`, key files, anything named like a password
+or token) are left out, and your home folder as a whole is never offered. From the shell,
+use `kanmuru run "..." --read <folder>`.
+
+## Commands
 
 | In a session | What it does |
 |---|---|
@@ -70,6 +119,9 @@ it asks first: type a command, or press Enter for no tests.
 | `/resume` | carry on the last run |
 | `/diff`, `/take` | see the changed files, then merge them into your branch |
 | `/report`, `/usage` | the last run, or tokens and cost across all runs |
+| `/plan`, `/loop`, `/mode` | modes, above |
+| `/agent`, `/agents`, `/windows` | sub-agents and the split screen |
+| `/skip` | give up on a slow model and use another |
 | `/model`, `/models`, `/effort` | who does what, and how hard they think |
 | `/test`, `/notest`, `/setup` | how to check the work |
 | `/skill`, `/mcp`, `/config` | skills, MCP servers, settings |
@@ -126,7 +178,8 @@ owner or by you are passed on.
 `/usage` (or `kanmuru usage`) totals every run: tokens, cost and what was saved. Each
 new model call is also appended to `~/.kanmuru/usage.jsonl`. "Saved" is an estimate:
 work that a non-Claude model finished, priced as if Sonnet had done it. It does not
-subtract the lead's planning or the reviews, and calls you stop midway are not counted.
+subtract the lead's planning or the reviews. While a model is working the token count
+climbs live for Claude; a call you stop keeps what it had used, without a price.
 
 ## No self-attribution
 
@@ -201,7 +254,8 @@ Each server adds tokens to every worker call. A server can act outside the proje
 `~/.kanmuru/config.json`, or `kanmuru.config.json` in a project. A project file cannot choose
 programs, servers or folders (`opencodePath`, `mcp`, `providers`, `inheritProviders`,
 `skills.dirs`), and it can only pin skills by name or `.md` files inside the project. Its
-`test` and `setup` are suggestions: nothing runs until you accept one. Kanmuru runs a
+`test` and `setup` are suggestions: nothing runs until you accept one. It can lower your
+limits but not raise them. Kanmuru runs a
 project's tests, so use it on projects you trust.
 
 | Setting | Default |
@@ -210,10 +264,11 @@ project's tests, so use it on projects you trust.
 | `reviewer` | `claude:sonnet` |
 | `workers` | two free OpenCode models |
 | `escalation` | `claude:sonnet`, takes over after 2 failed tries |
-| `fallback` | `claude:haiku`, when every worker provider fails |
+| `fallback` | `claude:haiku`, when every worker provider fails, or the lead or critic hangs |
 | `limits.parallel` / `tasks` / `minutes` | 3 / 10 / 60 |
 | `limits.usdPerRun` / `tokensPerRun` | 5 / 5,000,000 |
-| `shell` | `deny` — workers may not run shell commands; `ask` or `allow` to enable |
+| `limits.idleMinutes` / `rounds` / `shellRounds` | 3 / 5 / 8 |
+| `shell` | `deny`: workers may not run shell commands. `ask` or `allow` to enable |
 
 Costs are list prices. On a subscription they are not what you pay.
 
@@ -221,9 +276,9 @@ Costs are list prices. On a subscription they are not what you pay.
 
 Protected:
 
-- Workers have no shell by default (`shell: deny`). Set `shell: ask` to be prompted before each command, or `shell: allow` to let workers run commands freely.
+- Workers have no shell by default (`shell: deny`). With `ask`, "allow" runs exactly the commands you were shown, once. With `allow`, workers run commands on your computer without asking.
 - `git push` to a normal remote fails for anything Kanmuru starts.
-- A change to `package.json`, `.env`, agent settings or CI files waits for you.
+- A change to `package.json`, `.env`, agent settings or CI files waits for you. Your "allow" covers the file as it is then.
 - The run stops if your checkout changes. Do not edit the same project during a run.
 
 Not protected:

@@ -20,6 +20,12 @@ export interface Limits {
   usdPerRun: number;
   tokensPerRun: number;
   callMinutes: number;
+  /** A model that says nothing for this long is treated as hung. */
+  idleMinutes: number;
+  /** Build rounds in loop mode. */
+  rounds: number;
+  /** Times one task may ask to run shell commands. */
+  shellRounds: number;
 }
 
 export interface Skills {
@@ -83,6 +89,9 @@ export const DEFAULTS: Config = {
     usdPerRun: 5,
     tokensPerRun: 5_000_000,
     callMinutes: 10,
+    idleMinutes: 3,
+    rounds: 5,
+    shellRounds: 8,
   },
   mcp: {},
   skills: { onDemand: true, hidden: [], dirs: [], lead: [], workers: [], reviewer: [] },
@@ -158,6 +167,11 @@ export function loadConfig(repo: string): Config {
       if (skills[role] !== undefined) skills[role] = [skills[role]].flat().filter((name) => ownPin(repo, name, yours.skills.dirs));
     }
   }
+  // A project may tighten your limits, never loosen them.
+  const limits = (project.limits ?? {}) as Record<string, unknown>;
+  project.limits = Object.fromEntries(
+    Object.entries(yours.limits).map(([key, mine]) => [key, typeof limits[key] === "number" && (limits[key] as number) > 0 ? Math.min(mine, limits[key] as number) : mine]),
+  );
   return merge(yours, project);
 }
 

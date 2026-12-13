@@ -6,6 +6,7 @@ const VERBS: Record<Role, string[]> = {
   work: ["Yoinking", "Bonking keys", "Zooming", "Paw-typing", "Goblin-coding", "Speedrunning", "Button-mashing"],
   review: ["Squinting", "Nitpicking", "Side-eyeing", "Sniffing for bugs", "Judging politely"],
   advise: ["Stroking chin", "Consulting the vibes", "Phoning a friend"],
+  side: ["Sleuthing", "Scouting ahead", "Rummaging"],
 };
 
 /** `seat` keeps two creatures side by side from saying the same thing. */

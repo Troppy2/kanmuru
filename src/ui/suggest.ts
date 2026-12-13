@@ -136,6 +136,13 @@ function builtIn(context: Context): Command[] {
 
   return [
     { name: "help", hint: "every command and key" },
+    { name: "plan", hint: "questions, then a spec", wholeLine: true, args: () => ({ choices: [], usage: "<what to spec>" }) },
+    { name: "loop", hint: "work in rounds until the goal is met", wholeLine: true, args: () => ({ choices: [], usage: "<goal>" }) },
+    { name: "mode", hint: "build, plan or loop (also Shift+Tab)", wholeLine: true, args: () => ({ choices: words("build", "plan", "loop") }) },
+    { name: "agent", hint: "send a sub-agent to look into something", needsArgs: true, wholeLine: true, args: () => ({ choices: [], usage: "[model] <question>" }) },
+    { name: "agents", hint: "who has worked, and what they are doing" },
+    { name: "windows", hint: "split screen: watch every model" },
+    { name: "skip", hint: "give up on a slow model and use another", wholeLine: true, args: () => ({ choices: [], usage: "[task number or a1]" }) },
     { name: "status", hint: "what each task is doing" },
     {
       name: "answer",

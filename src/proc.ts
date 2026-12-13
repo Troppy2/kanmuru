@@ -21,11 +21,19 @@ export interface ProcResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  /** It was killed for saying nothing for too long. */
+  hung?: boolean;
+  /** It was killed because you asked. */
+  aborted?: boolean;
 }
 
 export interface ProcOptions {
   cwd: string;
   timeoutMs: number;
+  /** Kill it after this long with no output at all. */
+  idleMs?: number;
+  signal?: AbortSignal;
+  onData?: (chunk: string) => void;
   input?: string;
   env?: NodeJS.ProcessEnv;
   /** Only for commands the user wrote themselves (test, setup). */
@@ -55,6 +63,7 @@ export function killAll(): void {
 
 export function runProcess(command: string, args: string[], options: ProcOptions): Promise<ProcResult> {
   return new Promise((resolve) => {
+    if (options.signal?.aborted) return resolve({ code: null, stdout: "", stderr: "", timedOut: false, aborted: true });
     let program = command;
     if (process.platform === "win32" && !options.shell && !/[\\/]/.test(command)) {
       const found = onPath(command);
@@ -73,20 +82,42 @@ export function runProcess(command: string, args: string[], options: ProcOptions
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let hung = false;
+    let aborted = false;
     const timer = setTimeout(() => {
       timedOut = true;
       killTree(child);
     }, options.timeoutMs);
+    let idle: NodeJS.Timeout | undefined;
+    const heard = () => {
+      if (!options.idleMs) return;
+      clearTimeout(idle);
+      idle = setTimeout(() => {
+        hung = true;
+        killTree(child);
+      }, options.idleMs);
+    };
+    heard();
+    const stop = () => {
+      aborted = true;
+      killTree(child);
+    };
+    options.signal?.addEventListener("abort", stop, { once: true });
     child.stdout?.setEncoding("utf8").on("data", (d: string) => {
+      heard();
       if (stdout.length < MAX_OUTPUT) stdout += d;
+      options.onData?.(d);
     });
     child.stderr?.setEncoding("utf8").on("data", (d: string) => {
+      heard();
       if (stderr.length < MAX_OUTPUT) stderr += d;
     });
     const done = (code: number | null) => {
       clearTimeout(timer);
+      clearTimeout(idle);
+      options.signal?.removeEventListener("abort", stop);
       live.delete(child);
-      resolve({ code, stdout, stderr, timedOut });
+      resolve({ code, stdout, stderr, timedOut, hung, aborted });
     };
     child.on("error", (error) => {
       stderr += error.message;

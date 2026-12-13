@@ -4,7 +4,7 @@ import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { home, readJson, type Config } from "../config.ts";
 import { noPushEnv } from "../git.ts";
 import { runProcess } from "../proc.ts";
-import { noUsage, WRONG_FOLDER, type Adapter, type AgentResult, type Usage } from "../types.ts";
+import { addUsage, noUsage, WRONG_FOLDER, type Adapter, type AgentEvent, type AgentResult, type Usage } from "../types.ts";
 
 /** The real program. The npm ".cmd" wrapper would need a shell, so skip it. */
 export function findOpencode(configured?: string): string {
@@ -89,6 +89,37 @@ export function parseEvents(stdout: string): { text: string; sessionId?: string;
   return { text: texts.join("\n"), sessionId, error };
 }
 
+/** Reports what a running OpenCode call is doing, from the same event lines. */
+export function opencodeReader(onEvent: (event: AgentEvent) => void = () => {}) {
+  let rest = "";
+  let used = noUsage();
+  return (chunk: string) => {
+    const lines = (rest + chunk).split("\n");
+    rest = lines.pop()!;
+    for (const line of lines) {
+      let data: Record<string, any>;
+      try {
+        data = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const part = data.part ?? {};
+      if (data.type === "text" && part.text) onEvent({ kind: "say", text: `${part.text}\n` });
+      else if (data.type === "reasoning" && part.text) onEvent({ kind: "think", text: `${part.text}\n` });
+      else if (part.tool) {
+        const input = part.state?.input ?? {};
+        const target = [input.filePath, input.path, input.pattern, input.command].find((v) => typeof v === "string");
+        onEvent({ kind: "tool", text: target ? `${part.tool} ${target}` : String(part.tool) });
+      }
+      const t = part.tokens;
+      if (data.type === "step_finish" && t) {
+        used = addUsage(used, { input: t.input ?? 0, output: (t.output ?? 0) + (t.reasoning ?? 0), cacheRead: t.cache?.read ?? 0, cacheWrite: t.cache?.write ?? 0, costUsd: part.cost ?? 0 });
+        onEvent({ kind: "usage", usage: used });
+      }
+    }
+  };
+}
+
 /** A variant you typed into the model's name wins over the role's effort. */
 export const withVariant = (model: string, effort?: string) => (effort && !model.includes("#") ? `${model}#${effort}` : model);
 
@@ -150,6 +181,9 @@ export function opencodeAdapter(config: Config): Adapter {
           cwd: request.cwd,
           input: request.prompt,
           timeoutMs: request.timeoutMs,
+          idleMs: request.idleMs,
+          signal: request.signal,
+          onData: opencodeReader(request.onEvent),
           env,
         });
         return { result, parsed: parseEvents(result.stdout) };
@@ -177,9 +211,11 @@ export function opencodeAdapter(config: Config): Adapter {
       }
       let error = parsed.error;
       if (result.timedOut) error = "OpenCode timed out.";
+      if (result.hung) error = `OpenCode went quiet for ${Math.round(request.idleMs! / 60_000)} minutes.`;
+      if (result.aborted) error = "OpenCode was stopped.";
       else if (!error && !parsed.text && result.code !== 0) error = (result.stderr || "OpenCode gave no reply.").slice(-500);
       if (elsewhere) error = `${WRONG_FOLDER} ${elsewhere}`;
-      return { ok: !error, text: parsed.text, sessionId, usage, error, note };
+      return { ok: !error, text: parsed.text, sessionId, usage, error, note, hung: result.timedOut || result.hung || result.aborted };
     },
   };
 }

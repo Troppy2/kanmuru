@@ -25,7 +25,7 @@ export const loadState = (id: string): RunState => JSON.parse(readFileSync(state
 export const ledgerPath = () => join(home(), "usage.jsonl");
 
 /** One line per model call, kept even if a run's folder is removed. */
-export function logCall(state: RunState, call: Call): void {
+export function logCall(state: Pick<RunState, "repo" | "id">, call: Call): void {
   const line = { time: new Date().toISOString(), project: state.repo, run: state.id, task: call.task, role: call.role, model: call.model, ...call.usage, ok: call.ok, seconds: call.seconds };
   try {
     mkdirSync(home(), { recursive: true });

@@ -103,7 +103,9 @@ export function report(state: RunState): string {
   if (by("waiting").length || by("failed").length) {
     lines.push("", `Reply with: kanmuru answer <task> "your answer", then: kanmuru resume`);
   }
-  if (by("done").length) {
+  if (by("done").length && state.isGit === false) {
+    lines.push("", "The changes were copied into your folder.");
+  } else if (by("done").length) {
     lines.push(
       "",
       `The work is on branch ${state.branch}. Nothing was pushed.`,
