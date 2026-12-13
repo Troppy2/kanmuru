@@ -24,13 +24,19 @@ Otherwise reply with JSON only:
 const inbox = (messages: Message[]) =>
   messages.length ? `\n\nMessages for you:\n${messages.map((m) => `- from ${m.from}: ${m.text}`).join("\n")}` : "";
 
-export function workPrompt(task: Task, team: Task[], messages: Message[]): string {
+export function workPrompt(task: Task, team: Task[], messages: Message[], shell: "ask" | "allow" | "deny"): string {
   const others = team.filter((t) => t.id !== task.id && t.status !== "done").map((t) => `${t.id}: ${t.title}`);
+  const shellLine =
+    shell === "deny"
+      ? "You cannot run commands: the tests run after you finish."
+      : shell === "allow"
+      ? "You can run shell commands in this folder with a line like `SHELL: ls -la`. The output is sent back to you."
+      : "You can ask to run shell commands with a line like `SHELL: ls -la`. I will ask you before running each one.";
   return `Task ${task.id}: ${task.title}
 
 ${task.instructions}
 
-You can read and edit files in this folder. You cannot run commands: the tests run after you finish.
+You can read and edit files in this folder. ${shellLine}
 Do only this task. Keep your final reply short.
 ${NO_ATTRIBUTION}
 ${others.length ? `\nOther tasks running now:\n${others.join("\n")}\n` : ""}
@@ -76,15 +82,18 @@ export interface Reply {
   ask?: string;
   messages: { to: number; text: string }[];
   note?: string;
+  /** Shell commands the worker wants to run. */
+  shell: string[];
 }
 
 export function parseReply(text: string): Reply {
-  const reply: Reply = { messages: [] };
+  const reply: Reply = { messages: [], shell: [] };
   for (const line of text.split("\n")) {
-    const match = /^\s*(?:[-*]\s*)?\**(ASK|NOTE|TO\s+(?:task\s+)?(\d+))\**\s*:\**\s*(.+)$/i.exec(line);
+    const match = /^\s*(?:[-*]\s*)?\**(ASK|NOTE|TO\s+(?:task\s+)?(\d+)|SHELL)\**\s*:\**\s*(.+)$/i.exec(line);
     if (!match) continue;
     const [, kind, to, body] = match;
-    if (to) reply.messages.push({ to: Number(to), text: body.trim() });
+    if (kind.toUpperCase() === "SHELL") reply.shell.push(body.trim());
+    else if (to) reply.messages.push({ to: Number(to), text: body.trim() });
     else if (kind.toUpperCase() === "ASK") reply.ask = body.trim();
     else reply.note = body.trim();
   }

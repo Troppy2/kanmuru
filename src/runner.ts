@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { attributionIn, cleanTitle } from "./attribution.ts";
 import { splitSpec, type Config } from "./config.ts";
 import * as git from "./git.ts";
@@ -35,12 +35,142 @@ const HIDDEN_PATHS = [".claude", ".opencode", "opencode.json", "opencode.jsonc",
 
 const tail = (text: string, lines = 40) => text.trimEnd().split("\n").slice(-lines).join("\n").slice(-4000);
 
+/** Copy a directory tree, skipping .git and node_modules. */
+function copyDir(src: string, dest: string): void {
+  mkdirSync(dest, { recursive: true });
+  for (const entry of readdirSync(src, { withFileTypes: true })) {
+    if (entry.name === ".git" || entry.name === "node_modules") continue;
+    const from = join(src, entry.name);
+    const to = join(dest, entry.name);
+    if (entry.isDirectory()) copyDir(from, to);
+    else copyFileSync(from, to);
+  }
+}
+
+/** Read every file under `dir`, returning relative path -> content. Skips .git and node_modules. */
+function readTree(dir: string): Record<string, string> {
+  const tree: Record<string, string> = {};
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === ".git" || entry.name === "node_modules") continue;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      const sub = readTree(full);
+      for (const [name, content] of Object.entries(sub)) tree[join(entry.name, name)] = content;
+    } else {
+      try {
+        tree[entry.name] = readFileSync(full, "utf8");
+      } catch {
+        // Binary or unreadable file: skip.
+      }
+    }
+  }
+  return tree;
+}
+
+/** Hash of a file tree, for snapshot comparison. */
+function treeHash(tree: Record<string, string>): string {
+  const lines = Object.keys(tree).sort().map((name) => `${name}\0${createHash("sha1").update(tree[name]).digest("hex")}`);
+  return createHash("sha1").update(lines.join("\n")).digest("hex");
+}
+
+/** Compare a saved tree with the current contents of `dir`. Returns changed file paths. */
+function changedFiles(startTree: Record<string, string>, dir: string): string[] {
+  const current = readTree(dir);
+  const changed: string[] = [];
+  const seen = new Set<string>();
+  for (const name of Object.keys(startTree)) {
+    seen.add(name);
+    if (!(name in current) || current[name] !== startTree[name]) changed.push(name);
+  }
+  for (const name of Object.keys(current)) {
+    if (!seen.has(name)) changed.push(name);
+  }
+  return changed.sort();
+}
+
+/** A unified diff between old and new content of one file. */
+function diffFile(name: string, oldContent: string, newContent: string): string {
+  const oldLines = oldContent ? oldContent.split("\n") : [];
+  const newLines = newContent ? newContent.split("\n") : [];
+  const out: string[] = [`--- a/${name}`, `+++ b/${name}`];
+  // Simple line-by-line diff: mark removed and added lines.
+  let i = 0;
+  let j = 0;
+  let hunkStartOld = 1;
+  let hunkStartNew = 1;
+  let hunkOldCount = 0;
+  let hunkNewCount = 0;
+  const hunkLines: string[] = [];
+  const flush = () => {
+    if (hunkOldCount + hunkNewCount > 0) {
+      out.unshift(`@@ -${hunkStartOld},${hunkOldCount} +${hunkStartNew},${hunkNewCount} @@`);
+      out.push(...hunkLines);
+    }
+    hunkLines.length = 0;
+    hunkOldCount = 0;
+    hunkNewCount = 0;
+    hunkStartOld = i + 1;
+    hunkStartNew = j + 1;
+  };
+  while (i < oldLines.length || j < newLines.length) {
+    if (i < oldLines.length && j < newLines.length && oldLines[i] === newLines[j]) {
+      if (hunkOldCount + hunkNewCount > 0) flush();
+      hunkLines.push(` ${oldLines[i]}`);
+      i++;
+      j++;
+      hunkStartOld = i;
+      hunkStartNew = j;
+    } else {
+      if (hunkOldCount + hunkNewCount === 0) {
+        hunkStartOld = i + 1;
+        hunkStartNew = j + 1;
+      }
+      if (i < oldLines.length && (j >= newLines.length || oldLines[i] !== newLines[j])) {
+        hunkLines.push(`-${oldLines[i]}`);
+        hunkOldCount++;
+        i++;
+      }
+      if (j < newLines.length && (i >= oldLines.length || oldLines[i - (hunkOldCount > 0 ? hunkOldCount : 0)] !== newLines[j])) {
+        hunkLines.push(`+${newLines[j]}`);
+        hunkNewCount++;
+        j++;
+      }
+    }
+  }
+  flush();
+  return out.join("\n");
+}
+
+/** Build a unified diff from a start tree and a directory. */
+function treeDiff(startTree: Record<string, string>, dir: string): string {
+  const current = readTree(dir);
+  const parts: string[] = [];
+  const allNames = new Set([...Object.keys(startTree), ...Object.keys(current)]);
+  for (const name of [...allNames].sort()) {
+    const oldContent = startTree[name] ?? "";
+    const newContent = current[name] ?? "";
+    if (oldContent === newContent) continue;
+    if (!(name in startTree)) parts.push(diffFile(name, "", newContent));
+    else if (!(name in current)) parts.push(diffFile(name, oldContent, ""));
+    else parts.push(diffFile(name, oldContent, newContent));
+  }
+  return parts.join("\n\n");
+}
+
 export async function createRun(repo: string, goal: string): Promise<RunState> {
   const id = newRunId();
-  const base = await git.head(repo);
-  const branch = `kanmuru/${id}`;
-  await git.addWorktree(repo, integrationDir(id), branch, base);
-  const state: RunState = { id, goal, repo, base, branch, status: "planning", tasks: [], calls: [], log: [] };
+  const ok = await git.isGit(repo);
+  let base = "";
+  let branch = "";
+  if (ok) {
+    base = await git.head(repo);
+    branch = `kanmuru/${id}`;
+    await git.addWorktree(repo, integrationDir(id), branch, base);
+  } else {
+    // Not a git repo: copy the files into the integration folder instead.
+    copyDir(repo, integrationDir(id));
+  }
+  const state: RunState = { id, goal, repo, base, branch, status: "planning", tasks: [], calls: [], log: [], isGit: ok };
   saveState(state);
   return state;
 }
@@ -143,6 +273,11 @@ class Run {
       this.state.status = "running";
       this.state.stopReason = undefined;
       await this.schedule();
+      const status = String(this.state.status);
+      if (!this.state.isGit && status === "finished") {
+        // Not a git repo: copy the integration folder back to the original project folder.
+        copyDir(integrationDir(this.state.id), this.state.repo);
+      }
     } catch (error) {
       this.state.status = "stopped";
       this.state.stopReason = (error as Error).message;
@@ -168,7 +303,8 @@ class Run {
 
   /** Changed and new files in your checkout, with a fingerprint of their contents. */
   async snapshot(): Promise<string> {
-    const { repo } = this.state;
+    const { repo, isGit } = this.state;
+    if (!isGit) return treeHash(readTree(repo));
     const status = await git.git(repo, "status", "--porcelain", "--untracked-files=all");
     const diff = await git.git(repo, "diff", "HEAD");
     return `${status}\n${createHash("sha1").update(diff).digest("hex")}`;
@@ -248,7 +384,10 @@ class Run {
       if (task.status !== "waiting" && task.status !== "failed") continue;
       const answer = takeAnswer(this.state.id, task.id);
       if (answer === undefined) continue;
-      if (/^\s*allow\b/i.test(answer)) task.allowProtected = true;
+      if (/^\s*allow\b/i.test(answer)) {
+        task.allowProtected = true;
+        task.allowShell = true;
+      }
       task.status = "queued";
       task.attempts = 0;
       task.question = undefined;
@@ -303,6 +442,11 @@ class Run {
   }
 
   async changes(task: Task, dir: string): Promise<string[]> {
+    if (!this.state.isGit) {
+      const startTreePath = join(dir, ".kanmuru-start.json");
+      const startTree = existsSync(startTreePath) ? JSON.parse(readFileSync(startTreePath, "utf8") as string) : {};
+      return changedFiles(startTree, dir);
+    }
     const changed = await git.stagedChanges(dir, task.startRef!);
     const hidden = await git.git(dir, "ls-files", "--others", "--ignored", "--exclude-standard", "--", ...HIDDEN_PATHS);
     return [...changed, ...(hidden ? hidden.split("\n") : [])];
@@ -312,14 +456,20 @@ class Run {
     const { config, state } = this;
     const dir = taskDir(state.id, task.id);
     if (!existsSync(dir)) {
-      task.startRef = await git.head(integrationDir(state.id));
-      await git.addWorktree(state.repo, dir, taskBranch(state.id, task.id), task.startRef);
+      if (state.isGit) {
+        task.startRef = await git.head(integrationDir(state.id));
+        await git.addWorktree(state.repo, dir, taskBranch(state.id, task.id), task.startRef);
+      } else {
+        copyDir(integrationDir(state.id), dir);
+        task.startRef = treeHash(readTree(dir));
+        writeFileSync(join(dir, ".kanmuru-start.json"), JSON.stringify(readTree(dir), null, 2));
+      }
     }
     const unready = await this.setUp(dir);
     if (unready) return this.fail(task, unready);
     installSkills(this.skills, dir);
     this.log(`task ${task.id} on ${task.model}: ${task.title}`);
-    const first = () => prompts.workPrompt(task, state.tasks, this.drain(task)) + skillMenu(this.skills, task.skills) + this.pinned("workers");
+    const first = () => prompts.workPrompt(task, state.tasks, this.drain(task), config.shell) + skillMenu(this.skills, task.skills) + this.pinned("workers");
     let prompt = task.sessionId ? prompts.followUp("Continue the task.", this.drain(task)) : first();
     let followUps = 0;
     const tried = new Set([task.model]);
@@ -328,6 +478,23 @@ class Run {
       if (this.limitReached()) {
         task.status = "queued";
         return;
+      }
+      // Run shell commands the user already allowed on an earlier turn.
+      if (task.shellPending?.length) {
+        if (!task.allowShell) {
+          // The user declined. Drop the request and tell the worker to continue.
+          task.shellPending = [];
+          prompt = prompts.followUp(`Shell access was declined. Continue without it.`, this.drain(task));
+          continue;
+        }
+        const outputs: string[] = [];
+        for (const cmd of task.shellPending) {
+          const result = await this.shell(cmd, dir);
+          outputs.push(`$ ${cmd}\n${result.stdout}${result.stderr ? "\nSTDERR:\n" + result.stderr : ""}${result.timedOut ? " (timed out)" : ""}`);
+        }
+        task.shellPending = [];
+        prompt = prompts.followUp(`Shell output:\n${outputs.join("\n\n")}\nContinue the task.`, this.drain(task));
+        continue;
       }
       const result = await this.call("work", task.model, prompt, dir, task.sessionId, task.id);
       if (this.breach) return this.ask(task, `Stopped: ${this.breach}.`);
@@ -351,6 +518,26 @@ class Run {
       const reply = prompts.parseReply(result.text);
       if (reply.note) task.note = reply.note;
       this.deliver(task, reply.messages);
+
+      // Shell access: the worker asked to run commands.
+      if (reply.shell.length) {
+        if (config.shell === "deny") {
+          prompt = prompts.followUp(`Shell access is disabled. Your SHELL: requests were not run. Continue without them.`, this.drain(task));
+          continue;
+        }
+        if (config.shell === "ask" && !task.allowShell) {
+          task.shellPending = [...reply.shell];
+          return this.ask(task, `The worker wants to run:\n${reply.shell.join("\n")}\nAnswer "allow" to let it run, or anything else to decline.`);
+        }
+        // Mode "allow", or the user said "allow": run the commands.
+        const outputs: string[] = [];
+        for (const cmd of reply.shell) {
+          const result = await this.shell(cmd, dir);
+          outputs.push(`$ ${cmd}\n${result.stdout}${result.stderr ? "\nSTDERR:\n" + result.stderr : ""}${result.timedOut ? " (timed out)" : ""}`);
+        }
+        prompt = prompts.followUp(`Shell output:\n${outputs.join("\n\n")}\nContinue the task.`, this.drain(task));
+        continue;
+      }
 
       const changed = await this.changes(task, dir);
       const risky = changed.filter(isProtected);
@@ -403,6 +590,25 @@ class Run {
 
   /** Test, review, merge. Plain code runs the first and last step. */
   async accept(task: Task, dir: string): Promise<Outcome> {
+    if (!this.state.isGit) {
+      const broken = await this.runTest(dir);
+      if (broken) return { redo: broken };
+      const startTreePath = join(dir, ".kanmuru-start.json");
+      const startTree = existsSync(startTreePath) ? (JSON.parse(readFileSync(startTreePath, "utf8") as string) as Record<string, string>) : {};
+      const diff = treeDiff(startTree, dir);
+      const credit = attributionIn(diff);
+      if (credit) return { redo: `Remove this line that credits a model: ${credit}` };
+      const followed = task.skills.filter((name) => this.skills.some((s) => s.name === name));
+      const guides = followed.length ? `\n\nThe worker was told to follow these. Open one if you need it to judge: ${followed.map(skillFile).join(", ")}` : "";
+      const prompt = prompts.reviewPrompt(task, diff, Boolean(this.config.test)) + guides + this.pinned("reviewer");
+      const review = await this.call("review", this.config.reviewer, prompt, dir, undefined, task.id);
+      if (!review.ok) return { ask: `The review could not run: ${review.error}. Answer anything to try again.` };
+      const verdict = prompts.parseVerdict(review.text);
+      if (!verdict.approved) return { redo: `The reviewer rejected it: ${verdict.notes}` };
+      const merged = this.merging.then(() => this.merge(task, dir));
+      this.merging = merged.catch(() => {});
+      return merged;
+    }
     try {
       await git.commitStaged(dir, cleanTitle(task.title));
     } catch (error) {
@@ -430,6 +636,22 @@ class Run {
 
   async merge(task: Task, dir: string): Promise<Outcome> {
     const integration = integrationDir(this.state.id);
+    if (!this.state.isGit) {
+      // Non-git mode: copy this task's changed files into the integration folder,
+      // then test there. Back up first so we can restore if tests fail.
+      const backup = join(runDir(this.state.id), "merge-backup");
+      if (existsSync(backup)) await this.removeDir(backup);
+      if (existsSync(integration)) copyDir(integration, backup);
+      this.applyTreeChanges(dir, integration);
+      const broken = (await this.setUp(integration)) ?? (await this.runTest(integration));
+      if (broken) {
+        // Restore integration from backup.
+        if (existsSync(integration)) await this.removeDir(integration);
+        if (existsSync(backup)) copyDir(backup, integration);
+        return { redo: `Together with another task's work: ${broken}` };
+      }
+      return undefined;
+    }
     const before = await git.head(integration);
     const ok = await git.squashMerge(integration, taskBranch(this.state.id, task.id), cleanTitle(task.title));
     let problem = ok ? undefined : "Another task changed the same lines first.";
@@ -446,5 +668,39 @@ class Run {
     await git.git(dir, "reset", "--hard", before);
     task.startRef = before;
     return { redo: `${problem}\nThis folder now has the newest code without your change. Make your change again:\n${old.slice(0, 8000)}` };
+  }
+
+  /** Copy every changed/new file from `fromDir` into `toDir`, deleting files that were removed. */
+  applyTreeChanges(fromDir: string, toDir: string): void {
+    const startTreePath = join(fromDir, ".kanmuru-start.json");
+    const startTree = existsSync(startTreePath) ? (JSON.parse(readFileSync(startTreePath, "utf8") as string) as Record<string, string>) : {};
+    const current = readTree(fromDir);
+    for (const [name, content] of Object.entries(current)) {
+      if (name === ".kanmuru-start.json") continue;
+      if (name in startTree && startTree[name] === content) continue;
+      const target = join(toDir, name);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, content);
+    }
+    for (const name of Object.keys(startTree)) {
+      if (name === ".kanmuru-start.json") continue;
+      if (!(name in current)) {
+        const target = join(toDir, name);
+        if (existsSync(target)) {
+          try { unlinkSync(target); } catch {}
+        }
+      }
+    }
+  }
+
+  /** Remove a directory tree. */
+  async removeDir(path: string): Promise<void> {
+    if (!existsSync(path)) return;
+    for (const entry of readdirSync(path, { withFileTypes: true })) {
+      const full = join(path, entry.name);
+      if (entry.isDirectory()) await this.removeDir(full);
+      else unlinkSync(full);
+    }
+    try { rmdirSync(path); } catch {}
   }
 }

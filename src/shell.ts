@@ -238,11 +238,13 @@ export async function shell(options: ShellOptions): Promise<void> {
       }
       case "diff": {
         const state = lastRun();
+        if (!state.isGit) return show("Not a git project: changes were copied directly to your folder.");
         return show((await git(repo, "diff", "--stat", `${state.base}..${state.branch}`)) || "No changes.");
       }
       case "take": {
         if (running) return say("Wait for the run to finish.");
         const state = lastRun();
+        if (!state.isGit) return screen.print(note(columns(), paint, "Changes are already in your folder. Nothing to merge.", "done"));
         const merged = await tryGit(repo, "merge", "--ff-only", state.branch);
         if (merged.code === 0) return screen.print(note(columns(), paint, `Merged ${state.branch}. Nothing was pushed.`, "done"));
         return screen.print(problem(columns(), paint, `Git would not merge it:\n${(merged.stderr || merged.stdout).trim()}`));
@@ -252,6 +254,7 @@ export async function shell(options: ShellOptions): Promise<void> {
       case "models":
       case "model":
       case "effort":
+      case "shell":
       case "skill":
       case "mcp": {
         const lines: string[] = [];

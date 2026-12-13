@@ -61,6 +61,7 @@ test("reads replies, plans and verdicts", () => {
     ask: "which one?",
     messages: [{ to: 2, text: "use id" }],
     note: "added it",
+    shell: [],
   });
   assert.equal(parsePlan('Here:\n```json\n[{"title":"a","instructions":"b","dependsOn":[9]}]\n```', 5)[0].dependsOn.length, 0);
   assert.throws(() => parsePlan("[]", 5));

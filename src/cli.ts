@@ -31,6 +31,7 @@ const HELP = `kanmuru: Claude leads, smaller models do the work.
   kanmuru model add <adapter:model>      add a worker
   kanmuru model remove <adapter:model>
   kanmuru effort <role|all> <low|medium|high|xhigh|max|default>   how hard it thinks
+  kanmuru shell <ask|allow|deny>          whether workers may run shell commands
   kanmuru mcp add <name> <url>           give workers an MCP server
   kanmuru mcp add <name> -- <command...>
   kanmuru mcp remove <name>
@@ -77,7 +78,8 @@ async function project(path: string): Promise<string> {
   try {
     return await repoRoot(path);
   } catch {
-    throw new Error(`${path} is not a git project. Run "git init" and commit once first.`);
+    // Not a git repo: kanmuru can still work by copying files into work folders.
+    return path;
   }
 }
 
@@ -226,6 +228,13 @@ export async function main(argv: string[], out: Say = (line) => console.log(line
       const wanted = b === "default" ? undefined : b;
       if (roles.some((role) => now.effort[role] !== wanted)) say("This project's kanmuru.config.json sets that effort, so it still wins here.");
       return say(roleList(now));
+    }
+    case "shell": {
+      if (!b || !["ask", "allow", "deny"].includes(b)) {
+        throw new Error('Use: kanmuru shell <ask|allow|deny>');
+      }
+      editGlobalConfig((stored) => (stored.shell = b));
+      return say(`Workers may ${b === "ask" ? "ask before running" : b === "allow" ? "run without asking" : "not run"} shell commands.`);
     }
     case "skill": {
       const config = loadConfig(path);

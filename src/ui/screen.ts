@@ -394,8 +394,11 @@ export class Screen {
       else if (str) this.insert(str === "\t" ? "  " : str.replace(/[\u0000-\u001f\u007f]/g, ""));
       return;
     }
-    if (name === "return") return this.send();
-    if (name === "enter") return previous === "return" ? undefined : this.send();
+    if (name === "return" || name === "enter") {
+      if (key?.ctrl && !key.meta) return this.insert("\n");
+      if (name === "return") return this.send();
+      return previous === "return" ? undefined : this.send();
+    }
 
     const found = this.menu().items;
     if (key?.ctrl && !key.meta) {

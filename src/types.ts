@@ -77,6 +77,10 @@ export interface Task {
   /** Why it is waiting for the user. */
   question?: string;
   allowProtected?: boolean;
+  /** The user said "allow" to a shell command this task requested. */
+  allowShell?: boolean;
+  /** Shell commands the user allowed, waiting to be run. */
+  shellPending?: string[];
   /** Commit the task's worktree started from. */
   startRef?: string;
 }
@@ -94,8 +98,12 @@ export interface RunState {
   id: string;
   goal: string;
   repo: string;
+  /** Empty when the project is not a git repo. */
   base: string;
+  /** Empty when the project is not a git repo. */
   branch: string;
+  /** False when the project has no git repository. */
+  isGit: boolean;
   status: "planning" | "running" | "finished" | "stopped";
   /** The lead's reply when the goal needed no tasks. */
   answer?: string;

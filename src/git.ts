@@ -15,6 +15,12 @@ export async function git(cwd: string, ...args: string[]): Promise<string> {
 export const repoRoot = (dir: string) => git(dir, "rev-parse", "--show-toplevel");
 export const head = (dir: string) => git(dir, "rev-parse", "HEAD");
 
+/** True when `dir` is inside a git repository. */
+export async function isGit(dir: string): Promise<boolean> {
+  const result = await tryGit(dir, "rev-parse", "--is-inside-work-tree");
+  return result.code === 0 && result.stdout.trim() === "true";
+}
+
 export async function addWorktree(repo: string, path: string, branch: string, from: string): Promise<void> {
   await git(repo, "worktree", "add", "-b", branch, path, from);
 }

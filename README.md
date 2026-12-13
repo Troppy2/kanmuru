@@ -31,7 +31,9 @@ cd your-project     # a git project with at least one commit
 kanmuru
 ```
 
-Type what you want done and press Enter. If Kanmuru cannot tell how to test the project,
+Kanmuru also works on folders that are not git repos: it copies files into work folders, then copies changes back when the run finishes.
+
+Type what you want done and press Enter. Ctrl+Enter inserts a newline instead of sending. If Kanmuru cannot tell how to test the project,
 it asks first: type a command, or press Enter for no tests.
 
 | In a session | What it does |
@@ -45,6 +47,7 @@ it asks first: type a command, or press Enter for no tests.
 | `/model`, `/models`, `/effort` | who does what, and how hard they think |
 | `/test`, `/notest`, `/setup` | how to check the work |
 | `/skill`, `/mcp`, `/config` | skills, MCP servers, settings |
+| `/shell` | whether workers may run shell commands (ask, allow, deny) |
 | `/clear`, `/exit` | clear the screen, leave |
 
 Type `/` for the menu. A grey suggestion shows what can come next: Tab or Right takes it,
@@ -184,6 +187,7 @@ project's tests, so use it on projects you trust.
 | `fallback` | `claude:haiku`, when every worker provider fails |
 | `limits.parallel` / `tasks` / `minutes` | 3 / 10 / 60 |
 | `limits.usdPerRun` / `tokensPerRun` | 5 / 5,000,000 |
+| `shell` | `deny` — workers may not run shell commands; `ask` or `allow` to enable |
 
 Costs are list prices. On a subscription they are not what you pay.
 
@@ -191,7 +195,7 @@ Costs are list prices. On a subscription they are not what you pay.
 
 Protected:
 
-- Workers have no shell. They read and edit files, and use MCP servers you added.
+- Workers have no shell by default (`shell: deny`). Set `shell: ask` to be prompted before each command, or `shell: allow` to let workers run commands freely.
 - `git push` to a normal remote fails for anything Kanmuru starts.
 - A change to `package.json`, `.env`, agent settings or CI files waits for you.
 - The run stops if your checkout changes. Do not edit the same project during a run.

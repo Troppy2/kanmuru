@@ -403,3 +403,111 @@ test("each role is asked for its own effort", async () => {
   const asked = requests.map((r) => `${r.role} ${r.model} ${r.effort}`);
   assert.deepEqual(asked, ["plan boss high", "work small low", "work small low", "work big max", "review review medium"]);
 });
+
+function projectWithoutGit(): string {
+  const repo = mkdtempSync(join(tmpdir(), "kanmuru-nogit-"));
+  writeFileSync(join(repo, "check.js"), `const fs=require("fs");for(const f of fs.readdirSync("."))if(f.endsWith(".txt")&&fs.readFileSync(f,"utf8").includes("bad")){console.log("bad in "+f);process.exit(1)}`);
+  writeFileSync(join(repo, "shared.txt"), "start\n");
+  return repo;
+}
+
+test("works on a folder that is not a git repo", async () => {
+  const repo = projectWithoutGit();
+  const { state, requests } = await start(
+    {
+      plan: [{ id: 1, title: "one", instructions: "write a.txt with good content" }],
+      work: (request) => {
+        write(request, "a.txt", "good\n");
+        return "done";
+      },
+    },
+    config({ test: "node check.js" }),
+    repo,
+  );
+  assert.equal(state.status, "finished");
+  assert.equal(state.isGit, false);
+  assert.deepEqual(statuses(state), ["done"]);
+  // Changes were copied back to the original folder.
+  assert.equal(readFileSync(join(repo, "a.txt"), "utf8"), "good\n");
+});
+
+test("shell access is denied by default", async () => {
+  const { state, requests } = await start(
+    {
+      plan: [{ id: 1, title: "one", instructions: "run a shell command" }],
+      work: (request, _, nth) => {
+        if (nth === 1) return "SHELL: echo hello\nNOTE: tried shell";
+        write(request, "a.txt", "good\n");
+        return "done";
+      },
+    },
+    config({ shell: "deny", test: undefined }),
+  );
+  assert.deepEqual(statuses(state), ["done"]);
+  const work = requests.filter((r) => r.role === "work");
+  // The follow-up should say shell is disabled.
+  assert.match(work[1].prompt, /Shell access is disabled/);
+});
+
+test("shell access in allow mode runs commands without asking", async () => {
+  const { state, requests } = await start(
+    {
+      plan: [{ id: 1, title: "one", instructions: "write a.txt" }],
+      work: (request, id, nth) => {
+        if (nth === 1) return "SHELL: echo hi from shell\nNOTE: ran shell";
+        write(request, "a.txt", "good\n");
+        return "done";
+      },
+    },
+    config({ shell: "allow", test: undefined }),
+  );
+  assert.deepEqual(statuses(state), ["done"]);
+  const work = requests.filter((r) => r.role === "work");
+  assert.match(work[1].prompt, /Shell output:.*hi from shell/s);
+});
+
+test("shell access in ask mode waits for the user", async () => {
+  let askedShell = true;
+  const script: Script = {
+    plan: [{ id: 1, title: "one", instructions: "write a.txt" }],
+    work: (request, _id, nth) => {
+      if (nth === 1) return "SHELL: echo hello\nNOTE: wants shell";
+      if (askedShell) return "SHELL: echo hello again\nNOTE: still wants shell";
+      write(request, "a.txt", "good\n");
+      return "done";
+    },
+  };
+  const { state } = await start(script, config({ shell: "ask", test: undefined }));
+  assert.deepEqual(statuses(state), ["waiting"]);
+  assert.match(state.tasks[0].question!, /echo hello/);
+
+  // User says allow.
+  writeAnswer(state.id, 1, "allow");
+  askedShell = false;
+  const cfg = config({ shell: "ask", test: undefined });
+  const { adapter } = fake(script);
+  await execute(state, { config: cfg, adapters: { fake: adapter } });
+  assert.deepEqual(statuses(state), ["done"]);
+});
+
+test("shell access in ask mode is declined", async () => {
+  let askedShell = true;
+  const script: Script = {
+    plan: [{ id: 1, title: "one", instructions: "write a.txt" }],
+    work: (_request, _id, _nth) => {
+      if (askedShell) return "SHELL: rm -rf /important\nNOTE: wants shell";
+      write(_request, "a.txt", "good\n");
+      return "done";
+    },
+  };
+  const { state, requests } = await start(script, config({ shell: "ask", test: undefined }));
+  assert.deepEqual(statuses(state), ["waiting"]);
+
+  // User declines.
+  writeAnswer(state.id, 1, "no way");
+  askedShell = false;
+  const cfg = config({ shell: "ask", test: undefined });
+  const { adapter } = fake(script);
+  await execute(state, { config: cfg, adapters: { fake: adapter } });
+  assert.deepEqual(statuses(state), ["done"]);
+});

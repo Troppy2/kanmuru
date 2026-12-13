@@ -54,6 +54,8 @@ export interface Config {
   test?: string;
   /** Command run once in each new worktree, such as "npm ci". */
   setup?: string;
+  /** Whether workers may run shell commands: "ask", "allow" or "deny". */
+  shell: "ask" | "allow" | "deny";
   limits: Limits;
   /** MCP servers workers may use. Nothing else is loaded. */
   mcp: Record<string, McpServer>;
@@ -86,6 +88,7 @@ export const DEFAULTS: Config = {
   skills: { onDemand: true, hidden: [], dirs: [], lead: [], workers: [], reviewer: [] },
   effort: {},
   inheritProviders: true,
+  shell: "deny",
 };
 
 export const home = (): string => process.env.KANMURU_HOME ?? join(homedir(), ".kanmuru");
@@ -116,7 +119,7 @@ export function merge(base: Config, over: Record<string, unknown>): Config {
  * Settings that name programs, commands, servers or folders. A cloned project must
  * not be able to choose those.
  */
-const YOURS_ONLY = ["test", "setup", "opencodePath", "mcp", "providers", "inheritProviders"];
+const YOURS_ONLY = ["test", "setup", "opencodePath", "mcp", "providers", "inheritProviders", "shell"];
 
 const projectFile = (repo: string) => readJson(join(repo, "kanmuru.config.json"));
 
