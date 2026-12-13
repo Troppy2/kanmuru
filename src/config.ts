@@ -34,8 +34,14 @@ export interface Skills {
   reviewer: string[];
 }
 
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+export const EFFORT_ROLES = ["lead", "workers", "reviewer", "escalation", "fallback"] as const;
+export type EffortRole = (typeof EFFORT_ROLES)[number];
+
 export interface Config {
   skills: Skills;
+  /** How hard each role thinks. A role left out uses the model's default. */
+  effort: Partial<Record<EffortRole, string>>;
   planner: string;
   reviewer: string;
   workers: string[];
@@ -77,6 +83,7 @@ export const DEFAULTS: Config = {
   },
   mcp: {},
   skills: { onDemand: true, hidden: [], dirs: [], lead: [], workers: [], reviewer: [] },
+  effort: {},
   inheritProviders: true,
 };
 
@@ -98,6 +105,9 @@ export function merge(base: Config, over: Record<string, unknown>): Config {
   next.limits = { ...base.limits, ...((over.limits as Partial<Limits>) ?? {}) };
   next.mcp = { ...base.mcp, ...((over.mcp as Config["mcp"]) ?? {}) };
   next.skills = { ...base.skills, ...((over.skills as Partial<Skills>) ?? {}) };
+  // These end up on a command line, so only the known words get through.
+  const effort = { ...base.effort, ...((over.effort as Config["effort"]) ?? {}) };
+  next.effort = Object.fromEntries(Object.entries(effort).filter(([, level]) => EFFORTS.includes(level as string)));
   return next;
 }
 

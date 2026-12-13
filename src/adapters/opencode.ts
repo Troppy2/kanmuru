@@ -89,6 +89,9 @@ export function parseEvents(stdout: string): { text: string; sessionId?: string;
   return { text: texts.join("\n"), sessionId, error };
 }
 
+/** A variant you typed into the model's name wins over the role's effort. */
+export const withVariant = (model: string, effort?: string) => (effort && !model.includes("#") ? `${model}#${effort}` : model);
+
 export function sessionDirectory(exported: string): string | undefined {
   try {
     return JSON.parse(exported.slice(exported.indexOf("{"))).info?.location?.directory;
@@ -139,16 +142,26 @@ export function opencodeAdapter(config: Config): Adapter {
   return {
     async run(request): Promise<AgentResult> {
       // --standalone: the background service would ignore this environment.
-      const args = ["run", "--standalone", "--format", "json", "--model", request.model];
-      args.push("--agent", request.role === "work" ? "kanmuru" : "kanmuru-read");
-      if (request.sessionId) args.push("--session", request.sessionId);
-      const result = await runProcess(program, args, {
-        cwd: request.cwd,
-        input: request.prompt,
-        timeoutMs: request.timeoutMs,
-        env,
-      });
-      const parsed = parseEvents(result.stdout);
+      const send = async (model: string) => {
+        const args = ["run", "--standalone", "--format", "json", "--model", model];
+        args.push("--agent", request.role === "work" ? "kanmuru" : "kanmuru-read");
+        if (request.sessionId) args.push("--session", request.sessionId);
+        const result = await runProcess(program, args, {
+          cwd: request.cwd,
+          input: request.prompt,
+          timeoutMs: request.timeoutMs,
+          env,
+        });
+        return { result, parsed: parseEvents(result.stdout) };
+      };
+      // OpenCode calls an effort level a variant: provider/model#high.
+      const asked = withVariant(request.model, request.effort);
+      let { result, parsed } = await send(asked);
+      let note: string | undefined;
+      if (asked !== request.model && /Variant unavailable/i.test(parsed.error ?? "")) {
+        note = `${request.model} has no "${request.effort}" effort level, so it ran at its default`;
+        ({ result, parsed } = await send(request.model));
+      }
       const sessionId = parsed.sessionId ?? request.sessionId;
       let usage = noUsage();
       let elsewhere: string | undefined;
@@ -166,7 +179,7 @@ export function opencodeAdapter(config: Config): Adapter {
       if (result.timedOut) error = "OpenCode timed out.";
       else if (!error && !parsed.text && result.code !== 0) error = (result.stderr || "OpenCode gave no reply.").slice(-500);
       if (elsewhere) error = `${WRONG_FOLDER} ${elsewhere}`;
-      return { ok: !error, text: parsed.text, sessionId, usage, error };
+      return { ok: !error, text: parsed.text, sessionId, usage, error, note };
     },
   };
 }

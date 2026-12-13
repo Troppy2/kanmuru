@@ -80,6 +80,18 @@ kanmuru config
 A new provider or API key is added in OpenCode (`opencode auth login`). Providers in
 your own OpenCode config are copied to the workers.
 
+## Effort
+
+```
+/effort lead high        how hard the lead thinks
+/effort workers low      the same for workers, reviewer, escalation or fallback
+/effort all default      back to each model's own default
+```
+
+Levels are low, medium, high, xhigh and max. Claude models get them as Claude Code's `--effort`.
+OpenCode models get them as a variant (`provider/model#high`). Many OpenCode models have no
+variants: those run at their default and Kanmuru says so. Higher effort costs more tokens.
+
 ## Skills
 
 Your Claude skills work with every model and load only when needed. Each agent sees one

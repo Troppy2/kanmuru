@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { claudeAdapter } from "./adapters/claude.ts";
 import { findOpencode, opencodeAdapter } from "./adapters/opencode.ts";
-import { editGlobalConfig, globalConfigPath, loadConfig, splitSpec, DEFAULTS, type Config, type McpServer } from "./config.ts";
+import { editGlobalConfig, globalConfigPath, loadConfig, splitSpec, DEFAULTS, EFFORTS, EFFORT_ROLES, type Config, type EffortRole, type McpServer } from "./config.ts";
 import { repoRoot, tryGit } from "./git.ts";
 import { killAll, runProcess } from "./proc.ts";
 import { report, status, usageReport } from "./report.ts";
@@ -29,6 +29,7 @@ const HELP = `kanmuru: Claude leads, smaller models do the work.
   kanmuru model lead|reviewer|escalation|fallback <adapter:model>
   kanmuru model add <adapter:model>      add a worker
   kanmuru model remove <adapter:model>
+  kanmuru effort <role|all> <low|medium|high|xhigh|max|default>   how hard it thinks
   kanmuru mcp add <name> <url>           give workers an MCP server
   kanmuru mcp add <name> -- <command...>
   kanmuru mcp remove <name>
@@ -93,14 +94,19 @@ function checkSpec(spec: string): void {
   if (adapter !== "claude" && adapter !== "opencode") throw new Error(`No adapter for "${adapter}". Use claude or opencode.`);
 }
 
-const roleList = (config: Config) =>
-  [
-    `lead        ${config.planner}`,
-    `workers     ${config.workers.join(", ")}`,
-    `reviewer    ${config.reviewer}`,
-    `escalation  ${config.escalation}  (takes a task the workers could not do)`,
-    `fallback    ${config.fallback}  (stands in for a model that cannot run)`,
+const roleList = (config: Config) => {
+  const row = (role: EffortRole, models: string, about = "") => {
+    const level = config.effort[role];
+    return `${role.padEnd(12)}${models}${level ? `  [${level} effort]` : ""}${about ? `  (${about})` : ""}`;
+  };
+  return [
+    row("lead", config.planner),
+    row("workers", config.workers.join(", ")),
+    row("reviewer", config.reviewer),
+    row("escalation", config.escalation, "takes a task the workers could not do"),
+    row("fallback", config.fallback, "stands in for a model that cannot run"),
   ].join("\n");
+};
 
 function editWorkers(action: string, spec: string): void {
   splitSpec(spec);
@@ -192,6 +198,25 @@ export async function main(argv: string[], say: Say = (line) => console.log(line
       else editWorkers(a, b);
       const now = loadConfig(path);
       if (role && now[role] !== b) say("This project's kanmuru.config.json sets that role, so it still wins here.");
+      return say(roleList(now));
+    }
+    case "effort": {
+      if (!a) return say(roleList(loadConfig(path)));
+      const roles = EFFORT_ROLES.filter((role) => a === "all" || role === a);
+      if (!roles.length || !b || (b !== "default" && !EFFORTS.includes(b))) {
+        throw new Error(`Use: kanmuru effort ${EFFORT_ROLES.join("|")}|all ${EFFORTS.join("|")}|default`);
+      }
+      editGlobalConfig((stored) => {
+        const effort = { ...(stored.effort as Config["effort"]) };
+        for (const role of roles) {
+          if (b === "default") delete effort[role];
+          else effort[role] = b;
+        }
+        stored.effort = effort;
+      });
+      const now = loadConfig(path);
+      const wanted = b === "default" ? undefined : b;
+      if (roles.some((role) => now.effort[role] !== wanted)) say("This project's kanmuru.config.json sets that effort, so it still wins here.");
       return say(roleList(now));
     }
     case "skill": {

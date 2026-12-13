@@ -388,3 +388,18 @@ test("setup runs in every copy the tests run in, including the merged one", asyn
   );
   assert.deepEqual(statuses(state), ["done"]);
 });
+
+test("each role is asked for its own effort", async () => {
+  const repo = project();
+  const { adapter, requests } = fake({
+    plan: [{ id: 1, title: "one", instructions: "x" }],
+    work: (request, _, nth) => {
+      writeFileSync(join(request.cwd, "one.txt"), nth < 3 ? "bad" : "fine");
+      return "done";
+    },
+  });
+  const cfg = { ...config(), effort: { lead: "high", workers: "low", reviewer: "medium", escalation: "max" } };
+  await execute(await createRun(repo, "goal"), { config: cfg, adapters: { fake: adapter } });
+  const asked = requests.map((r) => `${r.role} ${r.model} ${r.effort}`);
+  assert.deepEqual(asked, ["plan boss high", "work small low", "work small low", "work big max", "review review medium"]);
+});

@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { findOpencode } from "../adapters/opencode.ts";
-import type { Config } from "../config.ts";
+import { EFFORTS, EFFORT_ROLES, type Config, type EffortRole } from "../config.ts";
 import { runProcess } from "../proc.ts";
 import { allSkills, type Skill } from "../skills.ts";
 import type { Task } from "../types.ts";
@@ -89,6 +89,14 @@ export function commandList(context: Context): Command[] {
     return { choices: before[0] === "remove" ? words(...now.workers) : models() };
   };
 
+  const effort: Command["args"] = (before) => {
+    const now = settings().effort;
+    if (!before.length) {
+      return { choices: ["all", ...EFFORT_ROLES].map((role) => ({ text: role, hint: role === "all" ? "every role" : `now ${now[role as EffortRole] ?? "default"}` })) };
+    }
+    return { choices: before.length === 1 ? words(...EFFORTS, "default") : [] };
+  };
+
   const skillArgs: Command["args"] = (before) => {
     const [action] = before;
     if (!action) return { choices: words("list", "hide", "show", "pin", "unpin") };
@@ -124,6 +132,7 @@ export function commandList(context: Context): Command[] {
     { name: "usage", hint: "tokens, cost and savings across all runs" },
     { name: "model", hint: "who does what, and changing it", args: model },
     { name: "models", hint: "models OpenCode can use" },
+    { name: "effort", hint: "how hard each role thinks", args: effort },
     { name: "test", hint: "how to check the work", wholeLine: true, args: () => ({ choices: words(...detected(repo).test), usage: "<command>" }) },
     { name: "notest", hint: "skip tests" },
     { name: "setup", hint: "run once per copy, such as npm ci", wholeLine: true, args: () => ({ choices: words(...detected(repo).setup), usage: "<command>" }) },

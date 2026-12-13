@@ -17,6 +17,8 @@ export interface Deps {
   log?: (line: string) => void;
   /** Set when the user asks to stop. */
   stopped?: () => string | undefined;
+  /** A model started on something. Call the returned function when it stops. */
+  busy?: (who: { role: Role; model: string; task?: number }) => () => void;
 }
 
 export const integrationDir = (id: string) => join(runDir(id), "integration");
@@ -65,6 +67,7 @@ class Run {
   checkout = "";
   breach?: string;
   skills: Skill[];
+  noted = new Set<string>();
 
   constructor(state: RunState, deps: Deps) {
     this.state = state;
@@ -96,14 +99,17 @@ class Run {
   async call(role: Role, spec: string, prompt: string, cwd: string, sessionId?: string, task?: number): Promise<AgentResult> {
     const started = Date.now();
     let result: AgentResult;
+    const free = this.deps.busy?.({ role, model: spec, task });
     try {
       const [name, model] = splitSpec(spec);
       const adapter = this.deps.adapters[name];
       if (!adapter) throw new Error(`There is no "${name}" adapter.`);
-      result = await adapter.run({ role, prompt, cwd, model, sessionId, timeoutMs: this.config.limits.callMinutes * 60_000 });
+      const effort = this.effortFor(role, spec, task);
+      result = await adapter.run({ role, prompt, cwd, model, sessionId, effort, timeoutMs: this.config.limits.callMinutes * 60_000 });
     } catch (error) {
       result = { ok: false, text: "", usage: noUsage(), error: (error as Error).message };
     }
+    free?.();
     const seconds = Math.round((Date.now() - started) / 1000);
     if (result.error?.startsWith(WRONG_FOLDER)) this.breach = result.error;
     if (!this.breach && (await this.snapshot()) !== this.checkout) {
@@ -114,7 +120,20 @@ class Run {
     this.state.calls.push(made);
     logCall(this.state, made);
     saveState(this.state);
+    if (result.note && !this.noted.has(result.note)) {
+      this.noted.add(result.note);
+      this.log(result.note);
+    }
     return result;
+  }
+
+  effortFor(role: Role, spec: string, task?: number): string | undefined {
+    const { effort, workers, fallback } = this.config;
+    if (role === "plan") return effort.lead;
+    if (role !== "work") return effort.reviewer;
+    if (task !== undefined && this.byId(task)?.escalated) return effort.escalation;
+    if (spec === fallback && !workers.includes(spec)) return effort.fallback;
+    return effort.workers;
   }
 
   async go(): Promise<void> {

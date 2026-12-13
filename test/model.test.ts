@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -23,4 +23,20 @@ test("each role's model can be changed, on either harness", async () => {
   assert.match(said.at(-1)!, /lead\s+opencode:opencode\/big-pickle/);
   await assert.rejects(run("lead", "gemini:pro"), /claude or opencode/);
   await assert.rejects(run("boss", "claude:opus"), /Use:/);
+});
+
+test("effort is set per role, and only known levels get through", async () => {
+  const project = mkdtempSync(join(tmpdir(), "kanmuru-effort-repo-"));
+  const said: string[] = [];
+  const run = (...args: string[]) => main(["effort", "--repo", project, ...args], (line) => said.push(line));
+  await run("all", "low");
+  await run("lead", "xhigh");
+  assert.equal(loadConfig(project).effort.lead, "xhigh");
+  assert.equal(loadConfig(project).effort.workers, "low");
+  assert.match(said.at(-1)!, /lead\s+\S+\s+\[xhigh effort\]/);
+  await run("all", "default");
+  assert.deepEqual(loadConfig(project).effort, {});
+  await assert.rejects(run("lead", "turbo"), /Use:/);
+  writeFileSync(join(project, "kanmuru.config.json"), JSON.stringify({ effort: { lead: "max --evil", workers: "high" } }));
+  assert.deepEqual(loadConfig(project).effort, { workers: "high" });
 });

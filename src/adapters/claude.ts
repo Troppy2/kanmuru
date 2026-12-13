@@ -27,6 +27,7 @@ export function claudeArgs(request: AgentRequest, config: Config, mcpFile?: stri
     args.push("--mcp-config", mcpFile);
     args.push("--allowedTools", ...Object.keys(config.mcp).map((name) => `mcp__${name}`));
   }
+  if (request.effort) args.push("--effort", request.effort);
   if (request.sessionId) args.push("--resume", request.sessionId);
   return args;
 }
@@ -80,14 +81,21 @@ export function claudeAdapter(config: Config, runDir: string): Adapter {
   const mcpFile = writeMcpFile(runDir, config);
   return {
     async run(request) {
-      const result = await runProcess("claude", claudeArgs(request, config, mcpFile), {
-        cwd: request.cwd,
-        input: request.prompt,
-        timeoutMs: request.timeoutMs,
-        env: noPushEnv(),
-      });
-      if (result.timedOut) return { ok: false, text: "", usage: noUsage(), error: "Claude timed out." };
-      return parseClaude(result.stdout, result.stderr);
+      const send = async (asked: AgentRequest) => {
+        const result = await runProcess("claude", claudeArgs(asked, config, mcpFile), {
+          cwd: asked.cwd,
+          input: asked.prompt,
+          timeoutMs: asked.timeoutMs,
+          env: noPushEnv(),
+        });
+        if (result.timedOut) return { ok: false, text: "", usage: noUsage(), error: "Claude timed out." };
+        return parseClaude(result.stdout, result.stderr);
+      };
+      const first: AgentResult = await send(request);
+      // Not every model has every level. The work matters more than the setting.
+      if (first.ok || !request.effort || !/effort/i.test(first.error ?? "")) return first;
+      const again: AgentResult = await send({ ...request, effort: undefined });
+      return { ...again, note: `${request.model} has no "${request.effort}" effort level, so it ran at its default` };
     },
   };
 }

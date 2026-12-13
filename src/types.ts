@@ -30,6 +30,8 @@ export interface AgentRequest {
   cwd: string;
   model: string;
   sessionId?: string;
+  /** How hard to think. Unset leaves the model on its own default. */
+  effort?: string;
   timeoutMs: number;
 }
 
@@ -39,6 +41,8 @@ export interface AgentResult {
   sessionId?: string;
   usage: Usage;
   error?: string;
+  /** Something worth telling the user, such as a setting the model could not use. */
+  note?: string;
 }
 
 /** One adapter per harness. Adding a harness means writing one of these. */

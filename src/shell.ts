@@ -9,7 +9,7 @@ import type { Adapter, RunState } from "./types.ts";
 import { Screen, type ScreenOptions, type View } from "./ui/screen.ts";
 import { clean, painter } from "./ui/style.ts";
 import { commandList, detected } from "./ui/suggest.ts";
-import { clock, event, note, problem, said, shortModel, SPINNER, summary, taskRows, thousands, tokensOf, welcome } from "./ui/views.ts";
+import { clock, event, note, problem, said, shortModel, stage, summary, thousands, tokensOf, welcome, type Busy } from "./ui/views.ts";
 
 export interface ShellOptions {
   repo: string;
@@ -20,7 +20,7 @@ export interface ShellOptions {
   adapters?: (config: Config, runId: string) => Record<string, Adapter>;
 }
 
-const KEYS = "Change a model: /model lead claude:sonnet (or reviewer, escalation, fallback, add, remove).\nType a goal and press Enter.\nTab or Right takes the grey suggestion. Up and Down pick from the list, or recall what you typed. Esc stops a run.";
+const KEYS = "Change a model: /model lead claude:sonnet (or reviewer, escalation, fallback, add, remove).\nThink harder or faster: /effort lead high (or workers, reviewer, all).\nType a goal and press Enter.\nTab or Right takes the grey suggestion. Up and Down pick from the list, or recall what you typed. Esc stops a run.";
 
 /** "a \"b c\"" -> ["a", "b c"] */
 export const splitArgs = (line: string): string[] =>
@@ -45,6 +45,7 @@ export async function shell(options: ShellOptions): Promise<void> {
   let running: { state?: RunState; stop?: string; since: number } | undefined;
   let work: Promise<void> = Promise.resolve();
   let frame = 0;
+  const busy = new Set<Busy>();
   let testGuess: string | undefined;
   const commands = commandList({
     repo,
@@ -55,20 +56,21 @@ export async function shell(options: ShellOptions): Promise<void> {
 
   function view(width: number): View {
     const state = running?.state;
-    const right = `${shortModel(settings.planner)} leads ${settings.workers.length} worker${settings.workers.length === 1 ? "" : "s"}`;
+    const crew = settings.workers.length;
+    const right = `${shortModel(settings.planner)} + ${crew} critter${crew === 1 ? "" : "s"}`;
     if (pendingGoal !== undefined) {
       const likely = testGuess;
       const placeholder = likely ? `${likely}  (Tab to use it, or Enter for none)` : "such as npm test, or press Enter for none";
-      return { status: [], placeholder, suggestion: likely, asking: true, hint: "How should the work be tested?", right };
+      return { status: [], placeholder, suggestion: likely, asking: true, hint: "How should we check the work?", right };
     }
-    if (!running) return { status: [], placeholder: "Tell Kanmuru what to build", asking: false, hint: "/ for commands", right };
-    const what = running.stop ? "Stopping" : state?.tasks.length ? "Working" : "Planning";
-    const facts = [clock(Date.now() - running.since), `${thousands(state ? tokensOf(state) : 0)} tokens`, "esc to stop"];
-    const head = ` ${paint("blue", SPINNER[frame % SPINNER.length], true)} ${paint("blue", `${what}…`)} ${paint("gray", `(${facts.join(" · ")})`)}`;
-    const rows = state ? taskRows(state.tasks, width, paint) : [];
-    const waiting = state?.tasks.find((t) => t.status === "waiting");
+    if (!running) return { status: [], placeholder: "what are we zooming on?", asking: false, hint: "/ for commands", right };
+    const elapsed = Date.now() - running.since;
+    const tasks = state?.tasks ?? [];
+    const waiting = tasks.find((t) => t.status === "waiting");
+    const facts = [clock(elapsed), `${thousands(state ? tokensOf(state) : 0)} tokens`, running.stop ? "stopping..." : "esc to interrupt"];
+    const rows = stage({ busy: [...busy], tasks, elapsed, frame, facts: facts.join(" · ") }, width, paint);
     return {
-      status: [head, ...rows],
+      status: rows,
       placeholder: waiting ? `/answer ${waiting.id} your answer` : "/status, /answer or /stop",
       asking: Boolean(waiting),
       hint: "/ for commands",
@@ -90,10 +92,10 @@ export async function shell(options: ShellOptions): Promise<void> {
     },
   });
   const say = (text: string) => screen.print(note(columns(), paint, text));
-  const warn = (text: string) => screen.print(note(columns(), paint, text, "amber"));
+  const warn = (text: string) => screen.print(note(columns(), paint, text, "warn"));
   /** Command output, indented under what you typed. */
   const show = (text: string) => screen.print(clean(text).split("\n").flatMap((line) => screen.wrap(line, 2)).map((line) => `  ${line}`).join("\n"));
-  const banner = () => screen.print(welcome({ project: repo, lead: settings.planner, workers: settings.workers, test, setup }, columns(), paint, color));
+  const banner = () => screen.print(welcome({ project: repo, lead: settings.planner, workers: settings.workers, reviewer: settings.reviewer, effort: settings.effort, test, setup }, columns(), paint, color));
 
   async function drive(state: RunState): Promise<void> {
     const run = running!;
@@ -107,14 +109,24 @@ export async function shell(options: ShellOptions): Promise<void> {
       await execute(state, {
         config: used,
         adapters: makeAdapters(used, state.id),
-        log: (line) => screen.print(event(line, columns(), paint)),
+        log: (line) => {
+          const told = event(line, columns(), paint, (id) => state.tasks.find((t) => t.id === id));
+          if (told) screen.print(told);
+        },
+        busy: (who) => {
+          const entry = { ...who, since: Date.now() };
+          busy.add(entry);
+          screen.refresh();
+          return () => busy.delete(entry);
+        },
         stopped: () => run.stop,
       });
     } finally {
       clearInterval(ticker);
       running = undefined;
+      busy.clear();
     }
-    screen.print(summary(state, columns(), paint, color, Date.now() - run.since));
+    screen.print(summary(state, columns(), paint, Date.now() - run.since));
   }
 
   /** Only one run at a time. Errors are shown, never thrown at the prompt. */
@@ -179,7 +191,7 @@ export async function shell(options: ShellOptions): Promise<void> {
         return say(`Setup command: ${setup ?? "none"}`);
       case "status":
       case "report":
-        return screen.print(summary(running?.state ?? lastRun(), columns(), paint, color));
+        return screen.print(summary(running?.state ?? lastRun(), columns(), paint, undefined, true));
       case "resume": {
         if (running) return say("A run is already going.");
         const state = lastRun();
@@ -202,13 +214,14 @@ export async function shell(options: ShellOptions): Promise<void> {
         if (running) return say("Wait for the run to finish.");
         const state = lastRun();
         const merged = await tryGit(repo, "merge", "--ff-only", state.branch);
-        if (merged.code === 0) return screen.print(note(columns(), paint, `Merged ${state.branch}. Nothing was pushed.`, "green"));
+        if (merged.code === 0) return screen.print(note(columns(), paint, `Merged ${state.branch}. Nothing was pushed.`, "done"));
         return screen.print(problem(columns(), paint, `Git would not merge it:\n${(merged.stderr || merged.stdout).trim()}`));
       }
       case "usage":
       case "config":
       case "models":
       case "model":
+      case "effort":
       case "skill":
       case "mcp": {
         const lines: string[] = [];
