@@ -15,6 +15,43 @@
   let history = [];
   let back = 0;
   let verb = "";
+  let shownId; // current conversation ID for draft persistence
+
+  /* ---------- draft persistence ---------- */
+
+  const MAX_DRAFT_SIZE = 100 * 1024; // 100 KB
+
+  function loadDraft(id) {
+    if (!id) return undefined;
+    try {
+      const state = vscode.getState();
+      const drafts = state?.drafts;
+      if (!drafts || typeof drafts !== "object") return undefined;
+      const draft = drafts[id];
+      if (typeof draft !== "string") return undefined;
+      if (draft.length > MAX_DRAFT_SIZE) return undefined;
+      return draft;
+    } catch {
+      return undefined;
+    }
+  }
+
+  let saveTimeout;
+  function saveDraft(id, value) {
+    if (!shownId) return;
+    clearTimeout(saveTimeout);
+    saveTimeout = setTimeout(() => {
+      if (!shownId) return;
+      if (value.length > MAX_DRAFT_SIZE) return;
+      try {
+        const state = vscode.getState() || {};
+        const drafts = { ...state.drafts, [id]: value };
+        vscode.setState({ ...state, drafts });
+      } catch {
+        // Typing should never throw
+      }
+    }, 300);
+  }
 
   const arrow = document.querySelector("#send svg").cloneNode(true);
   const VERBS = ["Zooming", "Scurrying", "Noodling", "Pondering", "Tinkering", "Sparking", "Rummaging", "Herding critters"];
@@ -512,6 +549,16 @@
     input.value = "";
     grow();
     drawMenu();
+    // Clear draft after sending
+    if (shownId) {
+      try {
+        const state = vscode.getState() || {};
+        delete state.drafts?.[shownId];
+        vscode.setState(state);
+      } catch {
+        // Ignore errors
+      }
+    }
     submit(text);
   }
 
@@ -760,6 +807,7 @@
     menu.at = 0;
     grow();
     drawMenu();
+    saveDraft(shownId, input.value);
   });
   input.addEventListener("paste", (event) => {
     const files = [...(event.clipboardData?.files ?? [])];
@@ -876,6 +924,7 @@
     taskCard = undefined;
     now = { mode: now.mode, lead: now.lead, running: false, agents: [], tasks: [] };
     if (question) closeQuestion();
+    shownId = undefined;
     status();
   }
   function newChat() {
@@ -1450,9 +1499,15 @@
       case "transcript": {
         // An earlier conversation: start clean, then replay it as if it were live.
         reset(false);
+        shownId = message.id;
         const found = sessions.find((item) => item.id === message.id);
         if (found?.title) setTitle(found.title);
         for (const item of Array.isArray(message.items) ? message.items : []) if (item && item.type !== "transcript") handle(item);
+        // Load draft if input box is empty
+        if (!input.value) {
+          const draft = loadDraft(shownId);
+          if (draft !== undefined) input.value = draft;
+        }
         break;
       }
       case "tool":
