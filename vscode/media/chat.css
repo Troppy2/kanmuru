@@ -97,7 +97,7 @@ details pre { max-height: 240px; overflow: auto; white-space: pre-wrap; }
 #spinner .bolt { display: inline-grid; place-items: center; width: 12px; height: 16px; flex: none; }
 /* A pixel bolt, lit row by row like a charge running down it. */
 #spinner .bolt svg { width: 8px; height: 14px; fill: var(--bolt); }
-#spinner .bolt g { opacity: 0.28; animation: charge 1.3s steps(1, end) infinite; }
+#spinner .bolt g { opacity: 0.28; animation: charge 1.3s infinite; }
 #spinner .r0 { animation-delay: 0.00s; }
 #spinner .r1 { animation-delay: 0.09s; }
 #spinner .r2 { animation-delay: 0.18s; }
