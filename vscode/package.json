@@ -1,0 +1,47 @@
+{
+  "name": "kanmuru-vscode",
+  "displayName": "Kanmuru",
+  "description": "A boss model and its critters, in a VS Code panel.",
+  "version": "0.1.0",
+  "publisher": "troppy2",
+  "private": true,
+  "icon": "media/icon.png",
+  "engines": { "vscode": "^1.95.0" },
+  "categories": ["AI", "Chat"],
+  "main": "./extension.js",
+  "activationEvents": ["onWebviewPanel:kanmuru.tab"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false, "description": "Kanmuru edits files and can run commands, so it only runs in folders you trust." },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [{ "id": "kanmuru", "title": "Kanmuru", "icon": "media/activity.svg" }]
+    },
+    "views": {
+      "kanmuru": [{ "type": "webview", "id": "kanmuru.chat", "name": "Kanmuru", "icon": "media/activity.svg" }]
+    },
+    "commands": [
+      { "command": "kanmuru.openTab", "title": "Kanmuru: Open in New Tab", "icon": "media/icon.svg" },
+      { "command": "kanmuru.newChat", "title": "Kanmuru: New Conversation", "icon": "$(add)" },
+      { "command": "kanmuru.focus", "title": "Kanmuru: Focus Input" }
+    ],
+    "menus": {
+      "editor/title": [{ "command": "kanmuru.openTab", "group": "navigation" }],
+      "view/title": [
+        { "command": "kanmuru.newChat", "when": "view == kanmuru.chat", "group": "navigation" },
+        { "command": "kanmuru.openTab", "when": "view == kanmuru.chat", "group": "navigation" }
+      ]
+    },
+    "keybindings": [{ "command": "kanmuru.focus", "key": "ctrl+alt+k", "mac": "cmd+alt+k" }],
+    "configuration": {
+      "title": "Kanmuru",
+      "properties": {
+        "kanmuru.critters": { "type": "boolean", "default": true, "description": "Let the pixel critters play on the message box when a conversation is new." },
+        "kanmuru.path": { "type": "string", "default": "", "scope": "machine", "description": "Full path to Kanmuru's src/cli.ts. Empty finds the one installed with npm." },
+        "kanmuru.node": { "type": "string", "default": "", "scope": "machine", "description": "Full path to Node 24.2 or newer. Empty finds it on PATH." },
+        "kanmuru.env": { "type": "object", "default": {}, "scope": "machine", "additionalProperties": { "type": "string" }, "description": "Extra environment variables for Kanmuru, such as the values your tests need." }
+      }
+    }
+  }
+}

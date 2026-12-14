@@ -3,7 +3,7 @@ import { saved, scoreboard } from "../report.ts";
 import { addUsage, noUsage, totalTokens, type Role, type RunState, type Task, type TaskStatus } from "../types.ts";
 import { ICONS, type IconName } from "./icons.ts";
 import { artWidth, drawArt, drawPixels, mascotFor } from "./mascots.ts";
-import { bold, clean, fit, pad, width, wrap, type Paint, type Tone } from "./style.ts";
+import { bold, clean, fit, pad, shimmer, width, wrap, type Paint, type Tone } from "./style.ts";
 import { verb } from "./voice.ts";
 
 /** Kanmuru's yellow. */
@@ -200,7 +200,7 @@ export function stage(s: Stage, columns: number, paint: Paint, color: boolean): 
   const bar = pips ? `${"▰".repeat(full)}${"▱".repeat(pips - full)} ${done}/${s.tasks.length}` : "";
   const art = zoom(s.frame, color);
   const head = [
-    `${art[0]}  ${paint(ACCENT, word, true)}${bar ? `  ${paint("green", bar)}` : ""}`,
+    `${art[0]}  ${shimmer(paint, ACCENT, word, s.frame, color)}${bar ? `  ${paint("green", bar)}` : ""}`,
     `${art[1]}  ${paint("gray", fit(s.facts, Math.max(1, columns - 13)))}`,
   ];
   const under = " ".repeat(13);

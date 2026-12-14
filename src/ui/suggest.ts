@@ -1,5 +1,5 @@
 /** Every "/" command, and what can follow it. */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { findOpencode } from "../adapters/opencode.ts";
@@ -7,6 +7,8 @@ import { findGemini } from "../adapters/gemini.ts";
 import { findGroq } from "../adapters/groq.ts";
 import { findOpenRouter } from "../adapters/openrouter.ts";
 import { EFFORTS, EFFORT_ROLES, profiles, projectSuggests, testedModels, type Config, type EffortRole } from "../config.ts";
+import { listSessions } from "../history.ts";
+import { testParts } from "../parts.ts";
 import { runProcess } from "../proc.ts";
 import { customCommands } from "../project.ts";
 import { allSkills, type Skill } from "../skills.ts";
@@ -24,6 +26,9 @@ export interface Context {
   now?: () => { running: boolean; side: boolean; seats: number; last?: RunState };
 }
 
+/** Works with a new Gemini key, tested with real tools on 2026-12-13. */
+export const GEMINI_DEFAULT = "gemini:gemini-3.5-flash-lite";
+
 const words = (...texts: string[]): Choice[] => texts.map((text) => ({ text }));
 
 /** Likely test and setup commands, from what is in the project and its folders. */
@@ -36,26 +41,13 @@ export function detected(repo: string): { test: string[]; setup: string[] } {
 
 function guessed(repo: string): { test: string[]; setup: string[] } {
   const found = { test: [] as string[], setup: [] as string[] };
-  let folders: string[] = [];
-  try {
-    folders = readdirSync(repo, { withFileTypes: true })
-      // The name goes into a shell command, so only plain names are used.
-      .filter((e) => e.isDirectory() && /^[\p{L}\p{N}_][\p{L}\p{N}_ .-]*$/u.test(e.name) && e.name !== "node_modules")
-      .map((e) => e.name);
-  } catch {}
-  for (const folder of ["", ...folders]) {
+  for (const { folder, kind } of testParts(repo)) {
     const has = (file: string) => existsSync(join(repo, folder, file));
     const into = !folder ? "" : `cd ${folder.includes(" ") ? `"${folder}"` : folder} && `;
-    if (has("package.json")) {
-      try {
-        const script: unknown = JSON.parse(readFileSync(join(repo, folder, "package.json"), "utf8")).scripts?.test;
-        if (typeof script === "string" && !script.includes("no test specified")) {
-          found.test.push(`${into}npm test`);
-          found.setup.push(`${into}${has("package-lock.json") ? "npm ci" : "npm install"}`);
-        }
-      } catch {}
-    }
-    if (has("pytest.ini") || (has("tests") && (has("requirements.txt") || has("pyproject.toml")))) {
+    if (kind === "node") {
+      found.test.push(`${into}npm test`);
+      found.setup.push(`${into}${has("package-lock.json") ? "npm ci" : "npm install"}`);
+    } else {
       found.test.push(`${into}pytest`);
       if (has("requirements.txt")) found.setup.push(`${into}pip install -r requirements.txt`);
     }
@@ -108,11 +100,13 @@ function builtIn(context: Context): Command[] {
         .catch(() => {});
     }
     if (!geminiModels) {
-      geminiModels = [];
+      geminiModels = [GEMINI_DEFAULT];
       void Promise.resolve()
         .then(() => runProcess(findGemini(settings().geminiPath), ["models"], { cwd: homedir(), timeoutMs: 60_000 }))
         .then((listed) => {
           geminiModels = listed.stdout.split("\n").map((m) => m.trim()).filter((m) => m && !m.startsWith("|") && !m.startsWith("Available") && !m.startsWith("Description") && !m.startsWith("Context")).map((m) => m.split(/\s+/)[0]).filter((m) => m && m !== "auto").map((m) => `gemini:${m}`);
+          // The tested one first; older ones may no longer work for new keys.
+          geminiModels = [GEMINI_DEFAULT, ...geminiModels.filter((m) => m !== GEMINI_DEFAULT)];
           context.refresh();
         })
         .catch(() => {});
@@ -194,6 +188,7 @@ function builtIn(context: Context): Command[] {
 
   const listed: Command[] = [
     { name: "help", hint: "every command and key" },
+    { name: "bypass", hint: "run tools without asking (on/off); pushing is still asked", args: () => ({ choices: words("on", "off") }) },
     { name: "mode", hint: "what a goal does (also Shift+Tab)", wholeLine: true, args: () => ({ choices: words(...MODES) }) },
     shortcut("solo", "one model works right in this folder", "<what to do>"),
     shortcut("plan", "questions, then a spec", "<what to spec>"),
@@ -219,6 +214,7 @@ function builtIn(context: Context): Command[] {
       },
     },
     { name: "stop", hint: "stop the run (also Esc)", when: () => now().running || now().side },
+    { name: "history", hint: "saved conversations; /history 2 reopens one", when: () => listSessions(context.repo).length > 0 },
     { name: "resume", hint: "carry on the last run", when: () => Boolean(idleRun()) && idleRun()!.status !== "finished" },
     { name: "diff", hint: "files the last run changed", when: () => Boolean(idleRun()?.branch) },
     { name: "take", hint: "merge the last run into your branch", when: () => Boolean(idleRun()?.branch) && idleRun()!.isGit !== false },

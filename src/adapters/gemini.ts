@@ -8,6 +8,14 @@ import { home, readJson, type Config } from "../config.ts";
 import { noPushEnv } from "../git.ts";
 import { mcpMissing } from "../prompts.ts";
 import { runProcess } from "../proc.ts";
+import { apiAgent } from "./api.ts";
+
+const GEMINI_API = {
+  name: "Gemini",
+  baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+  key: process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY,
+  keyHint: "set GEMINI_API_KEY (aistudio.google.com/apikey)",
+};
 import { addUsage, noUsage, WRONG_FOLDER, type Adapter, type AgentEvent, type AgentRequest, type AgentResult, type Usage } from "../types.ts";
 
 /** The real program. Skip npm ".cmd" wrappers on Windows – they need a shell. */
@@ -331,7 +339,10 @@ export function geminiAdapter(config: Config): Adapter {
   };
 
   return {
+    agent: true,
     async run(request) {
+      // Real tools: Kanmuru runs them, over Gemini's OpenAI-compatible API.
+      if (request.permit) return apiAgent(GEMINI_API, request);
       return call(request);
     },
   };

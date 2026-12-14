@@ -4,7 +4,7 @@ import { ART } from "./art.ts";
 const ESC = String.fromCharCode(27);
 
 /** Nosey's sprite colors. Ink is lifted so outlines still show on a dark screen. */
-const PALETTE: Record<string, string> = {
+export const PALETTE: Record<string, string> = {
   "#": "113;131;85", d: "113;131;85", D: "135;152;106", m: "151;169;124", l: "207;225;185", b: "207;225;185",
   w: "233;245;219", W: "255;255;255", k: "74;89;62", e: "74;89;62", n: "74;89;62", r: "196;84;72",
   y: "233;180;76", c: "181;125;44", i: "96;150;176", I: "96;150;176", s: "141;152;156", p: "201;184;239",
@@ -19,7 +19,7 @@ export interface Mascot {
   rgb: [number, number, number];
 }
 
-const CAST: [match: string, art: string, rgb: [number, number, number]][] = [
+export const CAST: [match: string, art: string, rgb: [number, number, number]][] = [
   ["opus", "heap-king", [233, 180, 76]],
   ["sonnet", "halving-owl", [201, 184, 239]],
   ["haiku", "pip", [255, 214, 102]],
@@ -28,7 +28,7 @@ const CAST: [match: string, art: string, rgb: [number, number, number]][] = [
   ["deepseek", "leak-jelly", [120, 190, 225]],
   ["nemotron", "matrix-moth", [96, 214, 196]],
 ];
-const SPARES = ["quill", "moss", "loop-snail", "tally-beetle", "peak-goat", "stretch-worm", "xor-imp", "node-spider", "null-ghost", "off-by-one", "bucket-mimic", "calendar-crab"];
+export const SPARES = ["quill", "moss", "loop-snail", "tally-beetle", "peak-goat", "stretch-worm", "xor-imp", "node-spider", "null-ghost", "off-by-one", "bucket-mimic", "calendar-crab"];
 
 /** The same model always gets the same creature. */
 export function mascotFor(model: string): Mascot {

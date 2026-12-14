@@ -40,7 +40,7 @@ function ownProviders(): Record<string, unknown> {
   return {};
 }
 
-const rule = (action: string, effect: "allow" | "deny", resource = "*") => ({ action, resource, effect });
+const rule = (action: string, effect: "allow" | "deny" | "ask", resource = "*") => ({ action, resource, effect });
 
 /** Workers get this config instead of yours: your MCP servers and plugins stay out. */
 export function opencodeConfig(config: Config, inherited: Record<string, unknown> = {}) {
@@ -81,6 +81,8 @@ export function opencodeConfig(config: Config, inherited: Record<string, unknown
       "kanmuru-lead": { mode: "primary", description: "Kanmuru lead.", permissions: [...read, ...shell, ...mcpRules] },
       "kanmuru-plan": { mode: "primary", description: "Kanmuru lead.", permissions: [...read, ...mcpRules] },
       "kanmuru-read": { mode: "primary", description: "Kanmuru reader.", permissions: read },
+      // Agent mode: anything but reading is asked, and Kanmuru answers each ask.
+      "kanmuru-agent": { mode: "primary", description: "Kanmuru agent.", permissions: [rule("*", "ask"), ...read.slice(1), rule("grep", "ask"), ...mcpRules] },
     },
     // OpenCode's management tools (remove a worktree, move a session) count as
     // "edit", so no permission rule can separate them. Unload the plugin.
@@ -359,6 +361,222 @@ async function serve(program: string, env: NodeJS.ProcessEnv, request: AgentRequ
   return { url, env: serverEnv, stop, states, late: names.filter((name) => !settled(states.find((s) => s.name === name))) };
 }
 
+/** "nvidia/nvidia/x" -> { providerID: "nvidia", id: "nvidia/x" }, with an effort as the variant. */
+export function modelRef(model: string, effort?: string) {
+  const [name, variant] = model.split("#");
+  const at = name.indexOf("/");
+  return { providerID: name.slice(0, at), id: name.slice(at + 1), ...((variant ?? effort) ? { variant: variant ?? effort } : {}) };
+}
+
+/** Reads OpenCode's event stream for one session, and answers its permission asks. */
+export function agentEvents(sessionId: string, request: Pick<AgentRequest, "onEvent" | "permit">, reply: (id: string, decision: "once" | "reject", message?: string) => Promise<void>, wait: (on: boolean) => void = () => {}) {
+  const names = new Map<string, string>();
+  const inputs = new Map<string, Record<string, unknown>>();
+  const texts: string[] = [];
+  let usage = noUsage();
+  let finished: ((error?: string) => void) | undefined;
+  const ended = new Promise<string | undefined>((done) => (finished = done));
+  const emit = (event: AgentEvent) => request.onEvent?.(event);
+  const hear = async (event: Record<string, any>) => {
+    const data = event.data ?? {};
+    if (data.sessionID !== undefined && data.sessionID !== sessionId) return;
+    switch (event.type) {
+      case "session.text.delta":
+        if (typeof data.delta === "string") emit({ kind: "say", text: data.delta });
+        break;
+      case "session.reasoning.delta":
+        if (typeof data.delta === "string") emit({ kind: "think", text: data.delta });
+        break;
+      case "session.text.ended":
+        if (typeof data.text === "string") texts.push(data.text);
+        break;
+      case "session.tool.input.started":
+        names.set(data.id, String(data.name));
+        break;
+      case "session.tool.called": {
+        const name = names.get(data.id) ?? "tool";
+        const input = (data.input ?? {}) as Record<string, unknown>;
+        inputs.set(data.id, input);
+        const target = [input.filePath, input.path, input.pattern, input.command].find((v) => typeof v === "string");
+        emit({ kind: "tool", text: target ? `${name} ${target}` : name });
+        emit({ kind: "call", id: String(data.id), name, input, status: "running" });
+        break;
+      }
+      case "session.tool.success":
+      case "session.tool.failed": {
+        const output = Array.isArray(data.content) ? data.content.map((c: any) => c?.text ?? "").join("") : String(data.error?.message ?? data.error ?? "");
+        emit({ kind: "call", id: String(data.id), name: names.get(data.id) ?? "tool", input: inputs.get(data.id) ?? {}, status: event.type === "session.tool.success" ? "ok" : "error", output: output.slice(0, 20_000) });
+        break;
+      }
+      case "session.step.ended": {
+        const t = data.tokens ?? {};
+        usage = addUsage(usage, { input: t.input ?? 0, output: (t.output ?? 0) + (t.reasoning ?? 0), cacheRead: t.cache?.read ?? 0, cacheWrite: t.cache?.write ?? 0, costUsd: data.cost ?? 0 });
+        emit({ kind: "usage", usage });
+        break;
+      }
+      case "permission.asked": {
+        const call = inputs.get(data.source?.id);
+        const resource = Array.isArray(data.resources) ? String(data.resources[0] ?? "") : "";
+        const action = String(data.action ?? "tool");
+        // OpenCode's own list of what it would touch is what counts, whatever the call said.
+        const resources = Array.isArray(data.resources) ? data.resources.map(String) : [];
+        const input = action === "shell" ? { ...call, command: resource } : { ...call, paths: resources };
+        wait(true);
+        let verdict: { allow: boolean; reason?: string } = { allow: false, reason: "Nobody could be asked." };
+        try {
+          if (request.permit) verdict = await request.permit(action, input, { canRewrite: false });
+        } catch {
+          // Treated as no.
+        } finally {
+          wait(false);
+        }
+        await reply(String(data.id), verdict.allow ? "once" : "reject", verdict.allow ? undefined : verdict.reason);
+        break;
+      }
+      case "session.execution.failed":
+        finished?.(String(data.error?.message ?? data.message ?? "OpenCode failed"));
+        break;
+      case "session.execution.succeeded":
+      case "session.execution.interrupted":
+      case "session.idle":
+        finished?.();
+        break;
+      case "session.step.failed":
+        if (data.error) texts.push("");
+        break;
+    }
+  };
+  return { hear, ended, text: () => texts.filter(Boolean).join("\n"), usage: () => usage };
+}
+
+/** Server-sent events, one parsed object at a time. */
+async function readEvents(body: ReadableStream<Uint8Array>, each: (event: Record<string, any>) => void): Promise<void> {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for await (const chunk of body as unknown as AsyncIterable<Uint8Array>) {
+    buffer += decoder.decode(chunk, { stream: true });
+    const blocks = buffer.split(/\r?\n\r?\n/);
+    buffer = blocks.pop()!;
+    for (const block of blocks) {
+      const data = block.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5)).join("\n");
+      try {
+        if (data) each(JSON.parse(data));
+      } catch {
+        // Not an event.
+      }
+    }
+  }
+}
+
+type Server = NonNullable<Awaited<ReturnType<typeof serve>>>;
+/**
+ * One OpenCode server per folder for the whole Kanmuru session. Starting one, and waiting
+ * for its MCP servers, costs seconds on every call; a warm one answers at once.
+ */
+const warm = new Map<string, Promise<Server | undefined>>();
+const MAX_WARM = 4;
+// Its abort kills the server at once, so it can run as Kanmuru exits.
+process.once("exit", () => {
+  for (const found of warm.values()) void found.then((server) => server?.stop());
+});
+
+function sharedServer(program: string, env: NodeJS.ProcessEnv, request: AgentRequest, names: string[], waitFor: string[]): Promise<Server | undefined> {
+  const key = JSON.stringify([program, request.cwd, names]);
+  let found = warm.get(key);
+  if (!found) {
+    // It outlives the call: no signal, and a long life. killAll ends it with Kanmuru.
+    // Worker copies each have their own folder: keep only the newest few running.
+    while (warm.size >= MAX_WARM) {
+      const [oldest, value] = warm.entries().next().value!;
+      warm.delete(oldest);
+      void value.then((old) => old?.stop());
+    }
+    found = serve(program, env, { ...request, signal: undefined, timeoutMs: 12 * 3_600_000 }, names, waitFor);
+    warm.set(key, found);
+    void found.then((server) => server || warm.delete(key));
+  }
+  return found;
+}
+
+/** Forgets a server that stopped answering, so the next call starts a new one. */
+function dropServer(server: Server): void {
+  for (const [key, value] of warm) void value.then((s) => s === server && warm.delete(key));
+  void server.stop();
+}
+
+/** A running server an agent call can use, and what to do after. */
+export interface Served {
+  url: string;
+  /** The Basic-auth user the server expects. */
+  user?: string;
+  password: string;
+  /** The call is over. */
+  done: () => void;
+  /** It stopped answering. */
+  broken: () => void;
+}
+
+/**
+ * Agent mode for OpenCode and its forks: drive a session over the server's HTTP API, so each
+ * permission ask reaches Kanmuru instead of being refused by `run`.
+ */
+export function serverAgent(name: string, get: (request: AgentRequest) => Promise<Served | undefined>) {
+  return async (request: AgentRequest): Promise<AgentResult> => {
+    const server = await get(request);
+    if (!server) return { ok: false, text: "", usage: noUsage(), error: `${name}'s server did not start.` };
+    const headers = { authorization: `Basic ${Buffer.from(`${server.user ?? "opencode"}:${server.password}`).toString("base64")}`, "content-type": "application/json" };
+    const where = `?location%5Bdirectory%5D=${encodeURIComponent(request.cwd)}`;
+    const post = (path: string, body: object) => fetch(`${server.url}${path}${where}`, { method: "POST", headers, body: JSON.stringify(body) });
+    const listen = new AbortController();
+    let idle: NodeJS.Timeout | undefined;
+    let waiting = false;
+    let hung = false;
+    try {
+      const stream = await fetch(`${server.url}/api/event`, { headers, signal: listen.signal });
+      let sessionId = request.sessionId;
+      if (!sessionId) {
+        const made = (await (await post("/api/session", { agent: "kanmuru-agent", model: modelRef(request.model, request.effort), location: { directory: request.cwd } })).json()) as { data?: { id?: string } };
+        sessionId = made.data?.id;
+      }
+      if (!sessionId || !stream.body) return { ok: false, text: "", usage: noUsage(), error: `${name} would not start a session.` };
+      const id = sessionId;
+      const reader = agentEvents(id, request, async (asked, decision, message) => void (await post(`/api/session/${id}/permission/${asked}/reply`, { decision, ...(message ? { message } : {}) })), (on) => {
+        waiting = on;
+        quiet();
+      });
+      const quiet = () => {
+        clearTimeout(idle);
+        if (request.idleMs && !waiting) idle = setTimeout(() => ((hung = true), void post(`/api/session/${id}/interrupt`, {})), request.idleMs);
+      };
+      void readEvents(stream.body, (event) => {
+        quiet();
+        void reader.hear(event);
+      }).catch(() => {});
+      const stop = () => void post(`/api/session/${id}/interrupt`, {}).catch(() => {});
+      request.signal?.addEventListener("abort", stop, { once: true });
+      const timer = setTimeout(() => ((hung = true), stop()), request.timeoutMs);
+      const prompt = request.images?.length ? `${request.prompt}\n\nThe user attached these pictures:\n${request.images.join("\n")}` : request.prompt;
+      const sent = await post(`/api/session/${id}/prompt`, { text: prompt });
+      if (!sent.ok) return { ok: false, text: "", sessionId: id, usage: noUsage(), error: `${name} refused the message: ${(await sent.text()).slice(0, 300)}` };
+      quiet();
+      const failed = await reader.ended;
+      clearTimeout(timer);
+      request.signal?.removeEventListener("abort", stop);
+      const error = request.signal?.aborted ? `${name} was stopped.` : hung ? `${name} went quiet or ran out of time.` : failed;
+      return { ok: !error, text: reader.text(), sessionId: id, usage: reader.usage(), error, hung: hung || request.signal?.aborted };
+    } catch (error) {
+      // A dead server is not kept for the next call.
+      server.broken();
+      return { ok: false, text: "", usage: noUsage(), error: `${name}: ${(error as Error).message}` };
+    } finally {
+      clearTimeout(idle);
+      listen.abort();
+      server.done();
+    }
+  };
+}
+
+
 export function opencodeAdapter(config: Config): Adapter {
   const { program, env } = prepare(config);
   /** Servers that never answered. Later calls do not wait for them again. */
@@ -373,6 +591,7 @@ export function opencodeAdapter(config: Config): Adapter {
       const args = ["run", ...where, "--format", "json", "--model", model];
       args.push("--agent", agentFor(request));
       if (request.sessionId) args.push("--session", request.sessionId);
+      for (const picture of request.images ?? []) args.push("--file", picture);
       const result = await runProcess(program, args, {
         cwd: request.cwd,
         input: request.prompt,
@@ -414,12 +633,21 @@ export function opencodeAdapter(config: Config): Adapter {
     return { ok: !error, text: parsed.text, sessionId, usage, error, note, hung: result.timedOut || result.hung || result.aborted };
   };
 
+  const agent = serverAgent("OpenCode", async (request) => {
+    const names = request.mcp === false ? [] : Object.keys(config.mcp);
+    const server = await sharedServer(program, env, request, names, names.filter((name) => !stuck.has(name)));
+    for (const name of server?.late ?? []) stuck.add(name);
+    return server && { url: server.url, password: String(server.env.OPENCODE_PASSWORD), done: () => {}, broken: () => dropServer(server) };
+  });
+
   return {
+    agent: true,
     async run(request) {
+      if (request.permit) return agent(request);
       const names = Object.keys(config.mcp);
       const wanted = request.mcp !== false && (request.role === "work" || request.role === "plan") && names.length > 0;
       if (!wanted) return call(request);
-      const server = await serve(program, env, request, names, names.filter((name) => !stuck.has(name)));
+      const server = await sharedServer(program, env, request, names, names.filter((name) => !stuck.has(name)));
       for (const name of server?.late ?? []) stuck.add(name);
       const problems = server ? mcpProblems(names, server.states) : ["OpenCode's server did not start, so this ran without MCP servers"];
       const fresh = problems.filter((problem) => !told.has(problem));
@@ -428,8 +656,9 @@ export function opencodeAdapter(config: Config): Adapter {
         const result = await call(problems.length ? { ...request, prompt: request.prompt + mcpMissing(problems) } : request, server);
         const note = [result.note, ...fresh].filter(Boolean).join("; ");
         return note ? { ...result, note } : result;
-      } finally {
-        await server?.stop();
+      } catch (error) {
+        if (server) dropServer(server);
+        throw error;
       }
     },
   };

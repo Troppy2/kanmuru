@@ -45,7 +45,7 @@ test("notes, rules, role notes, skills, settings and commands are picked up", ()
   const config = loadConfig(repo);
   assert.equal(config.effort.lead, "max");
   // The same limits on trust as kanmuru.config.json.
-  assert.equal(config.shell, "deny");
+  assert.equal(config.shell, "ask", "a project cannot turn on commands without asking");
   assert.equal(config.test, undefined);
 
   const [fix] = customCommands(repo);

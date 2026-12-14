@@ -12,6 +12,10 @@ export interface Question {
   header?: string;
   options: { label: string; description?: string }[];
   multiSelect?: boolean;
+  /** A permission question: the command it would run. */
+  command?: string;
+  /** A permission question: the file outside your folder it would touch. */
+  path?: string;
 }
 
 const ROUNDS = 5;

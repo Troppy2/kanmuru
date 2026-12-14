@@ -8,6 +8,7 @@ import { home, readJson, type Config } from "../config.ts";
 import { noPushEnv } from "../git.ts";
 import { mcpMissing } from "../prompts.ts";
 import { runProcess } from "../proc.ts";
+import { serverAgent } from "./opencode.ts";
 import { addUsage, noUsage, WRONG_FOLDER, type Adapter, type AgentEvent, type AgentRequest, type AgentResult, type Usage } from "../types.ts";
 
 /** The real program. Skip npm ".cmd" wrappers on Windows – they need a shell. */
@@ -39,7 +40,7 @@ function ownProviders(): Record<string, unknown> {
   return {};
 }
 
-const rule = (action: string, effect: "allow" | "deny", resource = "*") => ({ action, resource, effect });
+const rule = (action: string, effect: "allow" | "deny" | "ask", resource = "*") => ({ action, resource, effect });
 
 /** Workers get this config instead of yours: your MCP servers and plugins stay out. */
 export function antigravityConfig(config: Config, inherited: Record<string, unknown> = {}) {
@@ -63,6 +64,8 @@ export function antigravityConfig(config: Config, inherited: Record<string, unkn
       "kanmuru-lead": { mode: "primary", description: "Kanmuru lead.", permissions: [...read, ...shell, ...mcpRules] },
       "kanmuru-plan": { mode: "primary", description: "Kanmuru lead.", permissions: [...read, ...mcpRules] },
       "kanmuru-read": { mode: "primary", description: "Kanmuru reader.", permissions: read },
+      // Agent mode: anything but reading is asked, and Kanmuru answers each ask.
+      "kanmuru-agent": { mode: "primary", description: "Kanmuru agent.", permissions: [rule("*", "ask"), ...read.slice(1), rule("grep", "ask"), ...mcpRules] },
     },
     plugins: ["-antigravity.tools", "-antigravity.tool.skill"],
     provider: { ...inherited, ...config.providers },
@@ -340,8 +343,17 @@ export function antigravityAdapter(config: Config): Adapter {
     return { ok: !error, text: parsed.text, sessionId, usage, error, note, hung: result.timedOut || result.hung || result.aborted };
   };
 
+  // Agent mode: the same HTTP session as OpenCode's, on a server for this call.
+  const agent = serverAgent("Antigravity", async (request) => {
+    const names = request.mcp === false ? [] : Object.keys(config.mcp);
+    const server = await serve(program, env, request, names, names.filter((name) => !stuck.has(name)));
+    return server && { url: server.url, user: "antigravity", password: String(server.env.ANTIGRAVITY_PASSWORD), done: () => void server.stop(), broken: () => void server.stop() };
+  });
+
   return {
+    agent: true,
     async run(request) {
+      if (request.permit) return agent(request);
       const names = Object.keys(config.mcp);
       const wanted = request.mcp !== false && (request.role === "work" || request.role === "plan") && names.length > 0;
       if (!wanted) return call(request);

@@ -5,6 +5,8 @@ import { attributionIn, cleanTitle } from "./attribution.ts";
 import { splitSpec, isReadOnly, type Config } from "./config.ts";
 import type { Feed } from "./feed.ts";
 import * as git from "./git.ts";
+import { partCommands, testParts, TOUCHED, touched } from "./parts.ts";
+import { Jobs } from "./jobs.ts";
 import { runProcess } from "./proc.ts";
 import { readIssues, wantsIssues } from "./github.ts";
 import * as prompts from "./prompts.ts";
@@ -13,7 +15,7 @@ import { copyRef, grantReads, parseReads } from "./refs.ts";
 import * as shadow from "./shadow.ts";
 import { availableSkills, installSkills, pinnedText, skillFile, skillList, skillMenu, type Skill } from "./skills.ts";
 import { newRunId, runDir, saveState, takeAnswer, logCall } from "./store.ts";
-import { addUsage, noUsage, totalTokens, WRONG_FOLDER, type Adapter, type AgentResult, type Message, type Role, type RunState, type Task } from "./types.ts";
+import { addUsage, noUsage, totalTokens, WRONG_FOLDER, type Adapter, type AgentEvent, type AgentResult, type Message, type Permit, type Role, type RunState, type Task, type ToolCall } from "./types.ts";
 
 export interface Deps {
   config: Config;
@@ -29,6 +31,9 @@ export interface Deps {
   permit?: (path: string, about: string) => Promise<boolean>;
   /** Called once there is work to do, before any worker starts. False stops the run. */
   ready?: (state: RunState) => Promise<{ test?: string } | false | undefined>;
+  /** Workers with real tools: how to ask about each one, for the copy they work in. */
+  tools?: (cwd: string) => Permit;
+  onTool?: (call: ToolCall) => void;
 }
 
 export const integrationDir = (id: string) => join(runDir(id), "integration");
@@ -101,6 +106,8 @@ class Run {
   started = Date.now();
   /** Limits count only the calls made by this invocation, so `resume` works. */
   firstCall: number;
+  /** Where the token count last started over. */
+  counted: number;
   failedInRow = 0;
   workerTurn: number;
   merging: Promise<unknown> = Promise.resolve();
@@ -109,6 +116,8 @@ class Run {
   breach?: string;
   skills: Skill[];
   noted = new Set<string>();
+  /** Each task's commands, including those still running in the background. */
+  jobs = new Map<number, Jobs>();
 
   constructor(state: RunState, deps: Deps) {
     this.state = state;
@@ -116,6 +125,7 @@ class Run {
     this.config = deps.config;
     this.skills = availableSkills(state.repo, deps.config.skills);
     this.firstCall = state.calls.length;
+    this.counted = this.firstCall;
     this.workerTurn = state.tasks.length;
     for (const task of state.tasks) if (task.status === "working") task.status = "queued";
     if (state.guarded) this.guard();
@@ -141,11 +151,23 @@ class Run {
     const used = this.state.calls.slice(this.firstCall).reduce((sum, c) => addUsage(sum, c.usage), noUsage());
     if (Date.now() - this.started > limits.minutes * 60_000) return `the ${limits.minutes} minute limit`;
     if (used.costUsd >= limits.usdPerRun) return `the $${limits.usdPerRun} spend limit`;
-    if (totalTokens(used) >= limits.tokensPerRun) return `the ${limits.tokensPerRun} token limit`;
     if (this.breach) return this.breach;
     if (this.deps.stopped?.()) return this.deps.stopped();
     if (this.failedInRow >= limits.failedInRow) return `${this.failedInRow} tasks failed in a row`;
     return undefined;
+  }
+
+  /**
+   * The token limit does not stop a run. Close to it, every worker drops its long
+   * session, which is what costs the tokens, and the count starts over. The time
+   * and money limits still stop a run.
+   */
+  compactIfNear(): void {
+    const used = this.state.calls.slice(this.counted).reduce((sum, c) => addUsage(sum, c.usage), noUsage());
+    if (totalTokens(used) < this.config.limits.tokensPerRun * 0.8) return;
+    this.counted = this.state.calls.length;
+    for (const task of this.state.tasks) if (task.sessionId && task.status !== "done") task.compact = true;
+    this.log("close to the token limit: compacting and carrying on");
   }
 
   /** One model call. A lead or critic that hangs is replaced by the spare model. */
@@ -177,7 +199,10 @@ class Run {
       // A shell starts only in a copy: a worker's, or the lead's once there is one.
       const shell = this.config.shell === "allow" && (role === "work" || (role === "plan" && cwd !== this.state.repo));
       const mcp = !this.state.guarded && (role === "work" || role === "plan");
-      result = await adapter.run({ role, prompt, cwd, shell, mcp, model, sessionId, effort, timeoutMs: callMinutes * 60_000, idleMs: idleMinutes * 60_000, signal: abort.signal, onEvent: seat?.event });
+      // Workers use real tools in their copy, and ask like solo mode does.
+      const permit = role === "work" && adapter.agent ? this.deps.tools?.(cwd) : undefined;
+      const onEvent = (event: AgentEvent) => (event.kind === "call" ? this.deps.onTool?.(event) : seat?.event(event));
+      result = await adapter.run({ role, prompt, cwd, shell, mcp, model, sessionId, effort, timeoutMs: callMinutes * 60_000, idleMs: idleMinutes * 60_000, signal: abort.signal, onEvent, permit });
     } catch (error) {
       result = { ok: false, text: "", usage: noUsage(), error: (error as Error).message };
     }
@@ -199,6 +224,11 @@ class Run {
       this.log(result.note);
     }
     return result;
+  }
+
+  /** This worker model uses its own tools and asks through Kanmuru. */
+  realTools(spec: string): boolean {
+    return Boolean(this.deps.tools && this.deps.adapters[splitSpec(spec)[0]]?.agent);
   }
 
   effortFor(role: Role, spec: string, task?: number): string | undefined {
@@ -296,6 +326,8 @@ Reply with exactly: SMALL or BIG. Nothing else.`;
       this.state.stopReason = this.deps.stopped?.() ?? (error as Error).message;
       this.log(`stopped: ${this.state.stopReason}`);
       await this.deliver().catch((failed: Error) => this.log(`could not copy the work back: ${failed.message}`));
+    } finally {
+      for (const jobs of this.jobs.values()) jobs.stop();
     }
     saveState(this.state);
   }
@@ -424,7 +456,8 @@ Reply with exactly: SMALL or BIG. Nothing else.`;
 
   async plan(): Promise<void> {
     if (this.state.tasks.length || this.state.answer) return;
-    const { limits, planner, test } = this.config;
+    const { limits, planner } = this.config;
+    const test = this.testName();
     let facts = this.state.context ?? "";
     if (wantsIssues(this.state.goal)) {
       this.log("reading your open GitHub issues");
@@ -511,7 +544,7 @@ Reply with exactly: SMALL or BIG. Nothing else.`;
     const stop = this.limitReached();
     if (stop) return this.halt(stop);
     this.log(`loop round ${loop.round}: checking whether the goal is met`);
-    const result = await this.lead(prompts.loopPrompt(state.goal, state.tasks, this.config.limits.tasks, this.config.test, this.config.shell === "allow") + this.pinned("lead"));
+    const result = await this.lead(prompts.loopPrompt(state.goal, state.tasks, this.config.limits.tasks, this.testName(), this.config.shell === "allow") + this.pinned("lead"));
     if (!result.ok) return this.halt(`checking the goal failed: ${result.error}`);
     const met = /(?:^|\n)[ \t*]*DONE:\**[ \t]*([\s\S]*)/.exec(result.text);
     if (met && !result.text.includes('"instructions"')) {
@@ -620,22 +653,51 @@ Reply with exactly: SMALL or BIG. Nothing else.`;
     }
   }
 
-  shell(command: string, cwd: string) {
-    return runProcess(command, [], { cwd, shell: true, timeoutMs: this.config.limits.callMinutes * 60_000, signal: this.deps.signal, env: git.noPushEnv() });
+  shell(command: string, cwd: string, signal = this.deps.signal) {
+    return runProcess(command, [], { cwd, shell: true, timeoutMs: this.config.limits.callMinutes * 60_000, signal, env: git.noPushEnv() });
   }
 
-  async commands(list: string[], dir: string): Promise<string> {
-    const outputs: string[] = [];
-    for (const command of list) {
-      const result = await this.shell(command, dir);
-      outputs.push(`$ ${command}\n${tail(result.stdout, 200)}${result.stderr ? `\nSTDERR:\n${tail(result.stderr)}` : ""}${result.timedOut ? " (timed out)" : ""}`);
+  jobsFor(task: Task, dir: string): Jobs {
+    let jobs = this.jobs.get(task.id);
+    if (jobs) return jobs;
+    const one = async (command: string, signal: AbortSignal) => {
+      const result = await this.shell(command, dir, signal);
+      return `$ ${command}\n${tail(result.stdout, 200)}${result.stderr ? `\nSTDERR:\n${tail(result.stderr)}` : ""}${result.timedOut ? " (timed out)" : ""}`;
+    };
+    jobs = new Jobs(one, this.config.limits.backgroundSeconds * 1000, (command) => this.log(`task ${task.id}: moved to the background: ${command}`), this.deps.signal);
+    this.jobs.set(task.id, jobs);
+    return jobs;
+  }
+
+  told(output: string): string {
+    return `Shell output:\n${output}\nContinue the task.`;
+  }
+
+  /** The test command as the lead is told it. */
+  testName(): string | undefined {
+    const { test } = this.config;
+    if (test !== TOUCHED) return test;
+    const folders = testParts(this.state.repo).map((part) => part.folder || ".");
+    return `the tests of each part you change (${folders.join(", ")})`;
+  }
+
+  /** Runs the tests of the copy at `cwd`. `since` is the commit the change is measured from. */
+  async runTest(cwd: string, since: string): Promise<string | undefined> {
+    const { test } = this.config;
+    if (!test) return undefined;
+    if (test !== TOUCHED) return this.check(test, cwd);
+    const files = (await git.git(cwd, "diff", "--name-only", "--no-renames", "-z", since, "HEAD")).split("\0").filter(Boolean);
+    for (const part of touched(testParts(this.state.repo), files)) {
+      for (const command of partCommands(part, cwd, this.state.repo)) {
+        const broken = await this.check(command, join(cwd, part.folder));
+        if (broken) return `${part.folder || "."}: ${command}\n${broken}`;
+      }
     }
-    return `Shell output:\n${outputs.join("\n\n")}\nContinue the task.`;
+    return undefined;
   }
 
-  async runTest(cwd: string): Promise<string | undefined> {
-    if (!this.config.test) return undefined;
-    const result = await this.shell(this.config.test, cwd);
+  async check(command: string, cwd: string): Promise<string | undefined> {
+    const result = await this.shell(command, cwd);
     if (result.code === 0 && !result.timedOut) return undefined;
     return `The tests failed${result.timedOut ? " (timed out)" : ""}:\n${tail(`${result.stdout}\n${result.stderr}`)}`;
   }
@@ -660,12 +722,12 @@ Reply with exactly: SMALL or BIG. Nothing else.`;
     this.log(`task ${task.id} on ${task.model}: ${task.title}`);
     this.talk("lead", `#${task.id}`, task.title);
     const first = () =>
-      prompts.workPrompt(task, state.tasks, this.drain(task), this.config.shell, shared) + (state.kind === "debug" ? prompts.DEBUG_WORK : "") + skillMenu(this.skills, task.skills) + this.pinned("workers");
+      prompts.workPrompt(task, state.tasks, this.drain(task), this.realTools(task.model) && this.config.shell !== "deny" ? "allow" : this.config.shell, shared) + (state.kind === "debug" ? prompts.DEBUG_WORK : "") + skillMenu(this.skills, task.skills) + this.pinned("workers");
     let prompt: string;
     if (task.shellPending?.length) {
       // Commands you were asked about: run them now, or say they were declined.
       const list = task.shellPending;
-      const told = task.shellOk ? await this.commands(list, dir) : "Shell access was declined. Continue without it.";
+      const told = task.shellOk ? this.told(await this.jobsFor(task, dir).start(list)) : "Shell access was declined. Continue without it.";
       task.shellPending = undefined;
       task.shellOk = undefined;
       prompt = task.sessionId ? prompts.followUp(told, this.drain(task)) : `${first()}\n\n${told}`;
@@ -696,12 +758,20 @@ Reply with exactly: SMALL or BIG. Nothing else.`;
       }
     }
     const tried = new Set([task.model]);
+    let said = "";
 
     for (;;) {
       if (this.limitReached()) {
         task.status = "queued";
         return;
       }
+      this.compactIfNear();
+      if (task.compact && task.sessionId) {
+        task.sessionId = undefined;
+        const before = [task.note && `Your note: ${task.note}`, said && `You last said: ${prompts.clampWords(said, 150)}`].filter(Boolean).join("\n");
+        prompt = `${first()}\n\nYou were already on this task, and this folder holds your work so far. Look at it and do not redo it.\n${before}\n\n${prompt}`;
+      }
+      task.compact = undefined;
       const result = await this.call("work", task.model, prompt, dir, task.sessionId, task.id);
       if (this.breach) return this.ask(task, `Stopped: ${this.breach}.`);
       // A call you interrupted says nothing about the task or the model.
@@ -721,6 +791,7 @@ Reply with exactly: SMALL or BIG. Nothing else.`;
         continue;
       }
       task.sessionId = result.sessionId;
+      said = result.text;
       const reply = prompts.parseReply(result.text);
       if (reply.note) task.note = reply.note;
       this.deliverMessages(task, reply.messages);
@@ -739,14 +810,21 @@ Reply with exactly: SMALL or BIG. Nothing else.`;
           const destructive = reply.shell.filter((c) => config.shell === "dangerous" ? !isReadOnly(c) : true);
           const free = config.shell === "dangerous" ? reply.shell.filter((c) => isReadOnly(c)) : [];
           if (free.length) {
-            prompt = prompts.followUp(await this.commands(free, dir), this.drain(task));
+            prompt = prompts.followUp(this.told(await this.jobsFor(task, dir).start(free)), this.drain(task));
             if (!destructive.length) continue;
           }
           task.shellPending = [...destructive];
           const plural = destructive.length === 1 ? "" : "s";
           return this.ask(task, `The worker wants to run${plural}:\n${destructive.join("\n")}\nAnswer "allow" to run exactly these${plural}, or anything else to decline.`);
         }
-        prompt = prompts.followUp(await this.commands(reply.shell, dir), this.drain(task));
+        prompt = prompts.followUp(this.told(await this.jobsFor(task, dir).start(reply.shell)), this.drain(task));
+        continue;
+      }
+
+      // Nothing is checked while a command is still changing the folder.
+      const jobs = this.jobs.get(task.id);
+      if (jobs?.busy) {
+        prompt = prompts.followUp(this.told(await jobs.wait()), this.drain(task));
         continue;
       }
 
@@ -810,7 +888,7 @@ Reply with exactly: SMALL or BIG. Nothing else.`;
     if (fix.length === names.length) return "Add a test that fails without your fix.";
     if (!fix.length) return "You added a test but have not fixed the bug yet.";
     await git.git(dir, "restore", `--source=${task.startRef}`, "--staged", "--worktree", "--", ...fix.map((name) => `:(literal)${name}`));
-    const fails = await this.runTest(dir);
+    const fails = await this.runTest(dir, task.startRef!);
     await git.git(dir, "reset", "-q", "--hard", "HEAD");
     return fails ? undefined : "Your test passes even without your fix, so it does not catch the bug. Make it fail for the real reason.";
   }
@@ -854,7 +932,7 @@ Reply with exactly: SMALL or BIG. Nothing else.`;
       // A racer that touched a protected file drops out: the usual way asks you about it.
       if (!changed.length || changed.some(isProtected)) return undefined;
       await git.commitStaged(dir, cleanTitle(task.title));
-      if (await this.runTest(dir)) return undefined;
+      if (await this.runTest(dir, task.startRef!)) return undefined;
       return { model, commit: await git.head(dir), diff: await git.diffFrom(dir, task.startRef!) };
     } catch (error) {
       this.log(`task ${task.id}: ${model} dropped out: ${(error as Error).message.split("\n")[0]}`);
@@ -863,13 +941,14 @@ Reply with exactly: SMALL or BIG. Nothing else.`;
   }
 
   /** Test, review, merge. Plain code runs the first and last step. */
+  // (A small change that passes the tests is merged without the review: see changedLines.)
   async accept(task: Task, dir: string): Promise<Outcome> {
     try {
       await git.commitStaged(dir, cleanTitle(task.title));
     } catch (error) {
       return { redo: `The commit was refused: ${tail((error as Error).message)}` };
     }
-    const broken = await this.runTest(dir);
+    const broken = await this.runTest(dir, task.startRef!);
     if (broken) return { redo: broken };
     const unproven = this.state.kind === "debug" ? await this.proof(task, dir) : undefined;
     if (unproven) return { redo: unproven };
@@ -877,6 +956,13 @@ Reply with exactly: SMALL or BIG. Nothing else.`;
     const diff = await git.diffFrom(dir, task.startRef!);
     const credit = attributionIn(diff);
     if (credit) return { redo: `Remove this line that credits a model: ${credit}` };
+    // Speed: a small change the tests already passed needs no second opinion.
+    if (this.config.test && this.state.kind !== "debug" && changedLines(diff) <= this.config.limits.skipReviewLines) {
+      this.talk("critic", `#${task.id}`, "skipped: small change, tests pass");
+      const merged = this.merging.then(() => this.merge(task, dir));
+      this.merging = merged.catch(() => {});
+      return merged;
+    }
     const followed = task.skills.filter((name) => this.skills.some((s) => s.name === name));
     const guides = followed.length ? `\n\nThe worker was told to follow these. Open one if you need it to judge: ${followed.map(skillFile).join(", ")}` : "";
     const prompt = prompts.reviewPrompt(task, diff, Boolean(this.config.test)) + (this.state.kind === "debug" ? prompts.debugReview(Boolean(this.config.test)) : "") + guides + this.pinned("reviewer");
@@ -895,11 +981,13 @@ Reply with exactly: SMALL or BIG. Nothing else.`;
   async merge(task: Task, dir: string): Promise<Outcome> {
     const integration = integrationDir(this.state.id);
     const before = await git.head(integration);
+    // Nothing else came in since the task started, so this is the code just tested.
+    const tested = before === task.startRef;
     const ok = await git.squashMerge(integration, taskBranch(this.state.id, task.id), cleanTitle(task.title));
     let problem = ok ? undefined : "Another task changed the same lines first.";
-    if (ok) {
+    if (ok && !tested) {
       // Two tasks can pass alone and still break each other.
-      const broken = (await this.setUp(integration)) ?? (await this.runTest(integration));
+      const broken = (await this.setUp(integration)) ?? (await this.runTest(integration, before));
       if (broken) {
         await git.git(integration, "reset", "--hard", before);
         problem = `Together with another task's work: ${broken}`;
@@ -911,4 +999,9 @@ Reply with exactly: SMALL or BIG. Nothing else.`;
     task.startRef = before;
     return { redo: `${problem}\nThis folder now has the newest code without your change. Make your change again:\n${old.slice(0, 8000)}` };
   }
+}
+
+/** Lines a diff adds or removes, headers not counted. */
+export function changedLines(diff: string): number {
+  return diff.split("\n").filter((line) => /^[+-]/.test(line) && !/^(\+\+\+|---)( |$)/.test(line)).length;
 }

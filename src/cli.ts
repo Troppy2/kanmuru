@@ -44,6 +44,7 @@ const HELP = `kanmuru: Claude leads, smaller models do the work.
   kanmuru model remove <adapter:model>
   kanmuru effort <role|all> <low|medium|high|xhigh|max|default>   how hard it thinks
   kanmuru shell <ask|allow|dangerous|deny>          whether workers may run shell commands
+  kanmuru bypass <on|off>                           run tools without asking (secrets stay closed, push still asks)
   kanmuru mcp add <name> <url>           give the lead and workers an MCP server
   kanmuru mcp add <name> -- <command...>
   kanmuru mcp login <name>               sign OpenCode models in to it
@@ -193,17 +194,24 @@ export async function main(argv: string[], out: Say = (line) => console.log(line
       read: { type: "string", multiple: true },
       for: { type: "string", default: "workers" },
       help: { type: "boolean", short: "h" },
+      continue: { type: "boolean", short: "c" },
+      bypass: { type: "boolean" },
     },
   });
   const [command, a, b, c] = positionals;
   const path = resolve(values.repo);
   if (!command && !values.help && process.stdin.isTTY && process.stdout.isTTY) {
     const { shell } = await import("./shell.ts");
-    return shell({ repo: await project(path) });
+    return shell({ repo: await project(path), continue: values.continue, bypass: values.bypass });
   }
   if (!command || values.help) return say(HELP);
 
   switch (command) {
+    // What the VS Code extension talks to.
+    case "serve": {
+      const { serve } = await import("./serve.ts");
+      return serve({ repo: await project(path) });
+    }
     case "run": {
       if (!a) throw new Error('Say what to do: kanmuru run "goal"');
       const repo = await project(path);
@@ -372,6 +380,11 @@ export async function main(argv: string[], out: Say = (line) => console.log(line
       }
       editGlobalConfig((stored) => (stored.shell = a));
       return say(`Workers may ${a === "ask" ? "ask before running" : a === "allow" ? "run without asking" : a === "dangerous" ? "run read-only commands, and ask about everything else" : "not run"} shell commands.`);
+    }
+    case "bypass": {
+      if (a !== "on" && a !== "off") throw new Error("Use: kanmuru bypass <on|off>");
+      editGlobalConfig((stored) => (stored.bypass = a === "on"));
+      return say(a === "on" ? "Bypass on: tools run without asking. Secrets stay closed and pushing is still asked." : "Bypass off: commands and anything outside your folder are asked.");
     }
     case "init": {
       const made = initProject(await project(path));

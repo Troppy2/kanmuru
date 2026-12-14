@@ -4,6 +4,9 @@ import { isAbsolute, join, resolve } from "node:path";
 import { home, type Config } from "../config.ts";
 import { noPushEnv } from "../git.ts";
 import { runProcess } from "../proc.ts";
+import { apiAgent } from "./api.ts";
+
+const API = { name: "Groq", baseUrl: "https://api.groq.com/openai/v1", key: process.env.GROQ_API_KEY, keyHint: "set GROQ_API_KEY (console.groq.com/keys)" };
 import { addUsage, noUsage, type Adapter, type AgentEvent, type AgentRequest, type AgentResult, type Usage } from "../types.ts";
 
 /** The real Groq Code CLI program. */
@@ -24,7 +27,8 @@ function estimateTokens(text: string): number {
 }
 
 export function groqAdapter(config: Config): Adapter {
-  const program = findGroq(config.groqPath);
+  let found: string | undefined;
+  const program_ = () => (found ??= findGroq(config.groqPath));
 
   const call = async (request: AgentRequest): Promise<AgentResult> => {
     const started = Date.now();
@@ -40,7 +44,7 @@ export function groqAdapter(config: Config): Adapter {
 
     let result: AgentResult;
     try {
-      const child = spawn(program, [request.prompt, "--temperature", "0.7", "--system", "You are a helpful coding assistant. Be concise and direct."], {
+      const child = spawn(program_(), [request.prompt, "--temperature", "0.7", "--system", "You are a helpful coding assistant. Be concise and direct."], {
         cwd: request.cwd,
         env: { ...noPushEnv(), PWD: request.cwd },
         signal: abort.signal,
@@ -76,7 +80,10 @@ export function groqAdapter(config: Config): Adapter {
   };
 
   return {
+    agent: true,
     async run(request) {
+      // Real tools: Kanmuru runs them, over the API. No CLI needed.
+      if (request.permit) return apiAgent(API, request);
       return call(request);
     },
   };

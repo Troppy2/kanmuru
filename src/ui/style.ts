@@ -23,6 +23,20 @@ export const painter =
     return `${ESC}[${bold ? "1;" : ""}38;2;${rgb.join(";")}m${text}${ESC}[0m`;
   };
 
+/** A word with a bright band sweeping across it, one step per frame, like the panel's shimmer. */
+export function shimmer(paint: Paint, rgb: Rgb, text: string, frame: number, color: boolean): string {
+  if (!color) return paint(rgb, text, true);
+  const chars = [...text];
+  const at = (frame % (chars.length + 8)) - 4;
+  return chars
+    .map((char, i) => {
+      const near = Math.max(0, 1 - Math.abs(i - at) / 2.5);
+      const lit = rgb.map((v) => Math.round(v + (255 - v) * near * 0.7)) as Rgb;
+      return paint(lit, char, true);
+    })
+    .join("");
+}
+
 export const bold = (color: boolean, text: string) => (color ? `${ESC}[1m${text}${ESC}[0m` : text);
 
 export const strip = (text: string) => text.replace(ANSI, "");

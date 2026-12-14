@@ -43,7 +43,7 @@ test("a session takes a goal, asks how to test it, runs it and merges on /take",
     repo,
     input,
     output,
-    config: () => merge(DEFAULTS, { planner: "fake:a", reviewer: "fake:b", workers: ["fake:c"], skills: { onDemand: false } }),
+    config: () => merge(DEFAULTS, { planner: "fake:a", reviewer: "fake:b", workers: ["fake:c"], skills: { onDemand: false }, mode: "build" }),
     adapters: () => ({ fake }),
   });
   await until("the critters type");

@@ -25,7 +25,20 @@ export const WRONG_FOLDER = "An agent worked in the wrong folder:";
 export type Role = "plan" | "work" | "review" | "advise" | "side";
 
 /** What a model is doing while you wait for it. */
-export type AgentEvent = { kind: "say" | "think" | "tool"; text: string } | { kind: "usage"; usage: Usage };
+export type AgentEvent = { kind: "say" | "think" | "tool"; text: string } | { kind: "usage"; usage: Usage } | ToolCall;
+
+/** One real tool call, as it starts and as it ends. */
+export interface ToolCall {
+  kind: "call";
+  id: string;
+  name: string;
+  input: Record<string, unknown>;
+  status: "running" | "ok" | "error";
+  output?: string;
+}
+
+/** Asked before a tool runs. Resolves to whether it may, and why not. */
+export type Permit = (tool: string, input: Record<string, unknown>, how?: { canRewrite: boolean }) => Promise<{ allow: boolean; reason?: string; input?: Record<string, unknown> }>;
 
 export interface AgentRequest {
   role: Role;
@@ -38,11 +51,15 @@ export interface AgentRequest {
   timeoutMs: number;
   /** Set only when cwd is a copy Kanmuru made. Commands run only if you also allow them. */
   shell?: boolean;
+  /** Pictures the user attached, as full paths. */
+  images?: string[];
   /** False keeps the MCP servers out. Only the lead and workers ever get them. */
   mcp?: boolean;
   /** Silence this long means it hung. */
   idleMs?: number;
   signal?: AbortSignal;
+  /** Set for agent mode: the model uses real tools in cwd, and each one that needs it is asked here. */
+  permit?: Permit;
   onEvent?: (event: AgentEvent) => void;
 }
 
@@ -63,6 +80,8 @@ export interface AgentResult {
 /** One adapter per harness. Adding a harness means writing one of these. */
 export interface Adapter {
   run(request: AgentRequest): Promise<AgentResult>;
+  /** It can use real tools in your folder and send each permission ask to `permit`. */
+  agent?: boolean;
 }
 
 export type TaskStatus = "queued" | "working" | "done" | "waiting" | "failed";
@@ -83,6 +102,8 @@ export interface Task {
   /** "adapter:model" */
   model: string;
   sessionId?: string;
+  /** Start the next turn in a fresh session, to save tokens. */
+  compact?: boolean;
   attempts: number;
   escalated: boolean;
   /** Messages and questions this task has sent. */

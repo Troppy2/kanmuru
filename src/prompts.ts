@@ -19,12 +19,12 @@ If the goal is a question, needs no file changes, or cannot be done without some
 ${shell ? LEAD_SHELL : READ_HELP}
 
 Rules:
-- At most ${maxTasks} tasks. Use one task if the goal is small.
+- At most ${maxTasks} tasks. Each one costs minutes of work, review and tests, so use one unless parts can truly be done on their own.
 - Each task is self-contained: name the files, the behavior and how to know it works. A worker sees only its own task.
 - Workers can read and edit files. ${shell ? "They can run commands too." : "They cannot run commands."}
 - Name files relative to the project root. Never write full paths: each worker has its own copy of the project.
 ${test ? `- Work is checked with: ${test}. Ask for tests that this command will run.` : "- There is no test command, so make each task easy to review."}
-- Put tasks that touch the same file in sequence with dependsOn.
+- Changes to the same file belong in one task. If you must split them, put them in sequence with dependsOn.
 - ${NO_ATTRIBUTION} Do not ask a worker to.
 ${skills ? `\nThe team has these skills (guides). In "skills", name the ones a task's worker should read, usually none or one:\n${skills}\n` : ""}
 Otherwise reply with JSON only:
@@ -41,7 +41,7 @@ export function workPrompt(task: Task, team: Task[], messages: Message[], shell:
       ? "You cannot run commands: the tests run after you finish."
       : shell === "allow"
       ? "You have a shell tool: use it to search and to run commands. Never push, and change nothing outside this folder."
-      : `You can ask to run a command (${shellName}) with a line like \`SHELL: git log --oneline -5\`. Simple read-only ones may run at once; the user is asked before others.`;
+      : `You can ask to run a command (${shellName}) with a line like \`SHELL: ${process.platform === "win32" ? "dir" : "ls"}\`. Listing and reading files may run at once; the user is asked before others, and you wait. Do not run git: it is handled for you.`;
   return `Task ${task.id}: ${task.title}
 
 ${task.instructions}
@@ -123,6 +123,20 @@ export const mcpLine = (names: string[]) =>
 export const mcpMissing = (problems: string[]) =>
   `\n\nNot connected right now, so you have none of their tools:\n${problems.map((p) => `- ${p}`).join("\n")}\nIf the goal needs one of these, say it is not connected and repeat why, then stop. Do not search files for it or use something else in its place.\n`;
 export const TOO_BIG = "\nThis folder is too big to build in, so make no tasks. If it needs changes here, tell the user to type /solo, which works in this folder directly, or say which project folder to open Kanmuru in. Reply with ANSWER:.\n";
+
+/** Solo mode with real tools: no SHELL: lines, the harness asks for you. */
+export function agentPrompt(goal: string, notes: string): string {
+  return `You are working directly in the user's own folder, with real tools: read, search, create and edit files, and run commands (${shellName}). Changes are real at once.
+Keep going until the task is done: run what you write, read the output, fix errors and run it again. Show the user the output they asked for.
+Some tools need the user's OK; if one is refused, do not try another way to do the same thing.
+Do only what was asked. Delete or overwrite nothing the user did not ask you to. Never open key, password or .env files. Stay inside this folder unless asked. Never push.
+${NO_ATTRIBUTION}
+
+Task:
+${goal}
+
+When you are done, say briefly what changed.${notes}`;
+}
 
 export function soloPrompt(goal: string, notes: string, shell: Config["shell"]): string {
   return `You are working directly in the user's own folder. You can read, search, create and edit files here, and changes are real at once.

@@ -70,6 +70,10 @@ kanmuru resume
 
 The folder does not have to be a git project. Kanmuru works on a private copy in `~/.kanmuru/runs/` and copies back only the files that changed, keeping what it replaced.
 
+## VS Code
+
+Kanmuru also runs in a VS Code side panel, with buttons for its questions, side-by-side diffs, and pictures you can paste in. See [vscode/README.md](vscode/README.md).
+
 ## Modes
 
 Shift+Tab steps through them, or `/mode <name>`.
@@ -162,6 +166,12 @@ Settings live in `~/.kanmuru/config.json`, or `kanmuru.config.json` in a project
 | `limits.parallel` / `tasks` / `minutes` | 3 / 4 / 60 |
 | `limits.usdPerRun` / `tokensPerRun` | 5 / 5,000,000 |
 | `shell` | `deny` |
+
+Close to `tokensPerRun` a run does not stop: each worker starts a fresh, short session and carries on. `minutes` and `usdPerRun` still stop it.
+
+In a project with several parts, such as a frontend and a backend, choose **Test what changes** (or type `/test touched`): each part's tests run only when its files change.
+
+An agent does not sit and wait for a long command. After 20 seconds (`limits.backgroundSeconds`) it moves to the background, the agent carries on, and gets the output when it is ready.
 
 A project can lower your limits but not raise them, and its `test` and `setup` commands are only suggestions until you accept them.
 

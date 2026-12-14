@@ -1,0 +1,8 @@
+reference/**
+.preview/**
+preview.cjs
+UX.md
+make-icon.mjs
+*.vsix
+.gitignore
+make-critters.mjs

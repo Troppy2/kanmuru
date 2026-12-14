@@ -69,6 +69,7 @@ export class Feed {
 
   private hear(seat: Seat, event: AgentEvent): void {
     seat.heard = Date.now();
+    if (event.kind === "call") return;
     if (event.kind === "usage") {
       seat.usage = event.usage;
     } else if (event.kind === "tool") {

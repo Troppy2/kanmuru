@@ -47,6 +47,8 @@ export interface ProcOptions {
   signal?: AbortSignal;
   onData?: (chunk: string) => void;
   input?: string;
+  /** Keeps stdin open for a conversation. `wait` pauses the idle timer while a person answers. */
+  talk?: (io: { send: (line: string) => void; end: () => void; wait: (waiting: boolean) => void }) => void;
   env?: NodeJS.ProcessEnv;
   /** Only for commands the user wrote themselves (test, setup). */
   shell?: boolean;
@@ -112,8 +114,9 @@ export function runProcess(command: string, args: string[], options: ProcOptions
       killTree(child);
     }, options.timeoutMs);
     let idle: NodeJS.Timeout | undefined;
+    let waiting = false;
     const heard = () => {
-      if (!options.idleMs) return;
+      if (!options.idleMs || waiting) return;
       clearTimeout(idle);
       idle = setTimeout(() => {
         hung = true;
@@ -148,6 +151,15 @@ export function runProcess(command: string, args: string[], options: ProcOptions
     });
     child.on("close", done);
     child.stdin?.on("error", () => {});
-    child.stdin?.end(options.input ?? "");
+    if (!options.talk) return void child.stdin?.end(options.input ?? "");
+    options.talk({
+      send: (line) => void (child.stdin?.writable && child.stdin.write(`${line}\n`)),
+      end: () => child.stdin?.end(),
+      wait: (on) => {
+        waiting = on;
+        if (on) clearTimeout(idle);
+        else heard();
+      },
+    });
   });
 }

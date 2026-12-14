@@ -64,6 +64,7 @@ function fake(script: Script) {
 const config = (over: Record<string, unknown> = {}): Config =>
   merge(DEFAULTS, {
     planner: "fake:boss",
+    mode: "build",
     reviewer: "fake:review",
     workers: ["fake:small"],
     escalation: "fake:big",
@@ -72,6 +73,8 @@ const config = (over: Record<string, unknown> = {}): Config =>
     skills: { onDemand: false },
     ...over,
     ...(over.skills ? { skills: { onDemand: true, ...(over.skills as object) } } : {}),
+    // These tests follow the review; the skip has its own test.
+    limits: { skipReviewLines: 0, ...((over.limits as object) ?? {}) },
   });
 
 const write = (request: AgentRequest, file: string, text: string) => writeFileSync(join(request.cwd, file), text);
@@ -267,14 +270,26 @@ test("two tasks that edit the same line are redone one after the other", async (
   assert.match(merged, /task 2/);
 });
 
-test("stops at the spend limit", async () => {
-  const { state } = await start(
-    { plan: [{ id: 1, title: "one", instructions: "x" }], work: () => "done" },
+test("close to the token limit it compacts and carries on", async () => {
+  const { state, requests } = await start(
+    {
+      plan: [{ id: 1, title: "one", instructions: "x" }],
+      work: (request, _, nth) => {
+        if (nth === 1) return "Looked around.";
+        write(request, "one.txt", "good\n");
+        return "done";
+      },
+    },
     config({ limits: { tokensPerRun: 10 } }),
   );
-  assert.equal(state.status, "stopped");
-  assert.match(state.stopReason!, /token limit/);
-  assert.deepEqual(statuses(state), ["queued"]);
+  assert.equal(state.status, "finished");
+  assert.deepEqual(statuses(state), ["done"]);
+  const [, second] = requests.filter((r) => r.role === "work");
+  assert.equal(second.sessionId, undefined);
+  assert.match(second.prompt, /^Task 1/);
+  assert.match(second.prompt, /Looked around\./);
+  assert.match(second.prompt, /You changed no files/);
+  assert.ok(state.log.some((line) => line.includes("compacting")));
 });
 
 test("stops the run if a worker writes into your checkout", async () => {
@@ -509,4 +524,88 @@ test("shell access in ask mode is declined", async () => {
   const { adapter } = fake(script);
   await execute(state, { config: cfg, adapters: { fake: adapter } });
   assert.deepEqual(statuses(state), ["done"]);
+});
+
+test("a worker carries on while a long command runs in the background", async () => {
+  const { state, requests } = await start(
+    {
+      plan: [{ id: 1, title: "one", instructions: "x" }],
+      work: (request, _, nth) => {
+        if (nth === 1) return 'SHELL: node -e "setTimeout(() => console.log(123), 1500)"';
+        if (nth === 2) write(request, "one.txt", "good\n");
+        return "done";
+      },
+    },
+    config({ shell: "allow", limits: { backgroundSeconds: 0.1 } }),
+  );
+  assert.deepEqual(statuses(state), ["done"]);
+  const [, second, third] = requests.filter((r) => r.role === "work");
+  assert.match(second.prompt, /Still running in the background/);
+  assert.match(third.prompt, /^123$/m);
+  assert.ok(state.log.some((line) => line.includes("moved to the background")));
+});
+
+test("'touched' runs the tests of the part that changed, and no other", async () => {
+  const repo = project();
+  for (const part of ["web", "api"]) {
+    mkdirSync(join(repo, part, "node_modules"), { recursive: true });
+    writeFileSync(join(repo, part, "package.json"), JSON.stringify({ scripts: { test: part === "web" ? "node ../check.js" : "node -e process.exit(1)" } }));
+  }
+  execFileSync("git", ["add", "-A", "--", "web/package.json", "api/package.json"], { cwd: repo });
+  execFileSync("git", ["commit", "-q", "-m", "parts"], { cwd: repo });
+  const { state } = await start(
+    {
+      plan: [{ id: 1, title: "one", instructions: "x" }],
+      work: (request) => {
+        mkdirSync(join(request.cwd, "web"), { recursive: true });
+        write(request, "web/one.txt", "good\n");
+        return "done";
+      },
+    },
+    config({ test: "touched" }),
+    repo,
+  );
+  assert.deepEqual(statuses(state), ["done"]);
+});
+
+test("a small change that passes the tests is merged without a review", async () => {
+  const { state, requests } = await start(
+    {
+      plan: [{ id: 1, title: "one", instructions: "x" }],
+      work: (r) => {
+        write(r, "a.txt", "good");
+        return "done";
+      },
+    },
+    config({ limits: { skipReviewLines: 40 } }),
+  );
+  assert.deepEqual(statuses(state), ["done"]);
+  assert.equal(requests.filter((r) => r.role === "review").length, 0);
+});
+
+test("changed lines count only what was added or removed", async () => {
+  const { changedLines } = await import("../src/runner.ts");
+  assert.equal(changedLines("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n same"), 2);
+});
+
+test("workers with real tools ask about their own copy; reviewers get no tools", async () => {
+  const { adapter, requests } = fake({
+    plan: [{ id: 1, title: "one", instructions: "x" }],
+    work: (r) => {
+      write(r, "a.txt", "good");
+      return "done";
+    },
+  });
+  const asked: string[] = [];
+  const state = await execute(await createRun(project(), "goal"), {
+    config: config(),
+    adapters: { fake: { ...adapter, agent: true } },
+    tools: (cwd) => async (tool) => (asked.push(`${tool}@${cwd}`), { allow: true }),
+  });
+  assert.deepEqual(statuses(state), ["done"]);
+  const work = requests.find((r) => r.role === "work")!;
+  assert.ok(work.permit);
+  await work.permit!("Bash", { command: "npm test" });
+  assert.deepEqual(asked, [`Bash@${work.cwd}`]);
+  assert.equal(requests.find((r) => r.role === "review")?.permit, undefined);
 });

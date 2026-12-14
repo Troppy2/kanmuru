@@ -26,6 +26,10 @@ export interface Limits {
   rounds: number;
   /** Times one task may ask to run shell commands. */
   shellRounds: number;
+  /** A command still running after this long moves to the background. */
+  backgroundSeconds: number;
+  /** A change this small (lines added or removed) that passes the tests skips the review. 0 always reviews. */
+  skipReviewLines: number;
 }
 
 export interface Skills {
@@ -72,6 +76,8 @@ export interface Config {
   opencodePath?: string;
   /** The mode a session starts in. */
   mode?: string;
+  /** Run every tool without asking. Secrets stay closed and pushing is still asked. Yours only. */
+  bypass?: boolean;
   antigravityPath?: string;
   geminiPath?: string;
   groqPath?: string;
@@ -104,12 +110,15 @@ export const DEFAULTS: Config = {
     idleMinutes: 3,
     rounds: 5,
     shellRounds: 8,
+    backgroundSeconds: 20,
+    skipReviewLines: 40,
   },
   mcp: {},
   skills: { onDemand: true, hidden: [], dirs: [], lead: [], workers: [], reviewer: [] },
   effort: {},
   inheritProviders: true,
-  shell: "deny",
+  // Every command is asked about (src/permit.ts); "deny" turns commands off entirely.
+  shell: "ask",
   freeOnly: false,
   freeProviders: ["openrouter", "groq", "ollama", "gemini", "mistral", "cerebras"],
   freeFallback: "opencode:openrouter/google/gemma-4-31b-it:free",
@@ -143,7 +152,7 @@ export function merge(base: Config, over: Record<string, unknown>): Config {
  * Settings that name programs, commands, servers or folders. A cloned project must
  * not be able to choose those.
  */
-const YOURS_ONLY = ["mode", "test", "setup", "opencodePath", "antigravityPath", "geminiPath", "groqPath", "openrouterPath", "mcp", "providers", "inheritProviders", "shell", "freeOnly", "freeProviders", "freeFallback"];
+const YOURS_ONLY = ["bypass", "mode", "test", "setup", "opencodePath", "antigravityPath", "geminiPath", "groqPath", "openrouterPath", "mcp", "providers", "inheritProviders", "shell", "freeOnly", "freeProviders", "freeFallback"];
 
 function projectFile(repo: string): Record<string, unknown> {
   const folder = join(repo, ".kanmuru", "settings.json");

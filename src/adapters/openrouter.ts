@@ -4,6 +4,9 @@ import { isAbsolute, join } from "node:path";
 import { home, type Config } from "../config.ts";
 import { noPushEnv } from "../git.ts";
 import { runProcess } from "../proc.ts";
+import { apiAgent } from "./api.ts";
+
+const API = { name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", key: process.env.OPENROUTER_API_KEY, keyHint: "set OPENROUTER_API_KEY (openrouter.ai/keys)" };
 import { addUsage, noUsage, type Adapter, type AgentEvent, type AgentRequest, type AgentResult, type Usage } from "../types.ts";
 
 /** The real OpenRouter CLI program. */
@@ -24,7 +27,8 @@ function estimateTokens(text: string): number {
 }
 
 export function openRouterAdapter(config: Config): Adapter {
-  const program = findOpenRouter(config.openrouterPath);
+  let found: string | undefined;
+  const program_ = () => (found ??= findOpenRouter(config.openrouterPath));
 
   const call = async (request: AgentRequest): Promise<AgentResult> => {
     const started = Date.now();
@@ -36,7 +40,7 @@ export function openRouterAdapter(config: Config): Adapter {
 
     let result: AgentResult;
     try {
-      const child = spawn(program, ["chat", request.prompt, ...modelArgs, "--no-stream"], {
+      const child = spawn(program_(), ["chat", request.prompt, ...modelArgs, "--no-stream"], {
         cwd: request.cwd,
         env: { ...noPushEnv(), PWD: request.cwd },
         signal: abort.signal,
@@ -72,7 +76,10 @@ export function openRouterAdapter(config: Config): Adapter {
   };
 
   return {
+    agent: true,
     async run(request) {
+      // Real tools: Kanmuru runs them, over the API. No CLI needed.
+      if (request.permit) return apiAgent(API, request);
       return call(request);
     },
   };

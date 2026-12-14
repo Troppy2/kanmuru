@@ -30,7 +30,7 @@ process.env.KANMURU_HOME = mkdtempSync(join(tmpdir(), "kanmuru-modes-"));
 const folder = (name = "plain") => mkdtempSync(join(tmpdir(), `kanmuru-${name}-`));
 const reply = (text: string): AgentResult => ({ ok: true, text, sessionId: "s", usage: { ...noUsage(), input: 10, output: 5 } });
 const config = (over: Record<string, unknown> = {}): Config =>
-  merge(DEFAULTS, { planner: "fake:boss", reviewer: "fake:review", workers: ["fake:small"], escalation: "fake:big", fallback: "fake:spare", skills: { onDemand: false }, ...over });
+  merge(DEFAULTS, { planner: "fake:boss", reviewer: "fake:review", workers: ["fake:small"], escalation: "fake:big", fallback: "fake:spare", skills: { onDemand: false }, mode: "build", ...over });
 const ONE = '[{"id":1,"title":"one","instructions":"x"}]';
 
 function fake(answer: (request: AgentRequest, nth: number) => string | AgentResult) {
@@ -277,7 +277,7 @@ test("the plan interview asks, takes your answers and returns a spec", async () 
 test("Claude's stream gives live text, tools and the full token count", () => {
   const events: string[] = [];
   let tokens = 0;
-  const reader = claudeReader((e) => (e.kind === "usage" ? (tokens = e.usage.input + e.usage.output) : events.push(`${e.kind} ${e.text}`)));
+  const reader = claudeReader((e) => (e.kind === "usage" ? (tokens = e.usage.input + e.usage.output) : e.kind !== "call" && events.push(`${e.kind} ${e.text}`)));
   const lines = [
     { type: "stream_event", event: { type: "message_start", message: { usage: { input_tokens: 100, output_tokens: 1 } } } },
     { type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "hi" } } },
@@ -500,7 +500,7 @@ test("in a session, added folders and the last exchange go with the next goal", 
   await until(() => strip(seen).includes("again"));
   input.write("/exit\n");
   await session;
-  assert.match(prompts[1], /Earlier in this session[\s\S]*which field was it[\s\S]*userName/);
+  assert.match(prompts[1], /Earlier in this (session|conversation)[\s\S]*which field was it[\s\S]*userName/);
   assert.match(prompts[1], /\.kanmuru-refs\//);
 });
 
@@ -571,7 +571,7 @@ test("review reads what is not committed, without secrets", async () => {
 test("the menu lists only what there is something to do with", () => {
   const listed = commandList({ repo: folder(), settings: () => config(), tasks: () => [], refresh: () => {} });
   const shown = listed.filter((c) => !c.minor && (c.when?.() ?? true)).map((c) => c.name);
-  assert.deepEqual(shown, ["help", "mode", "agent", "usage", "model", "effort", "add-dir", "shell", "settings", "clear", "exit"]);
+  assert.deepEqual(shown, ["help", "bypass", "mode", "agent", "usage", "model", "effort", "add-dir", "shell", "settings", "clear", "exit"]);
   // Everything that used to be there still completes when typed.
   for (const name of ["plan", "loop", "agents", "skip", "report", "models", "test", "notest", "setup", "skill", "mcp", "config", "init"]) {
     assert.ok(listed.some((c) => c.name === name), name);

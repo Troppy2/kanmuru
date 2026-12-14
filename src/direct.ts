@@ -7,7 +7,7 @@ import { git, isGit, tryGit } from "./git.ts";
 import { isSecret } from "./refs.ts";
 import * as shadow from "./shadow.ts";
 import { logCall, runDir } from "./store.ts";
-import { noUsage, type Adapter, type AgentResult, type Call, type Role } from "./types.ts";
+import { noUsage, type Permit, type ToolCall, type Adapter, type AgentResult, type Call, type Role } from "./types.ts";
 
 export interface Direct {
   config: Config;
@@ -25,6 +25,9 @@ export interface Direct {
   feed: Feed;
   signal: AbortSignal;
   onCall?: (call: Call) => void;
+  /** Agent mode: real tools in the folder, each ask decided here. */
+  permit?: Permit;
+  onTool?: (call: ToolCall) => void;
   /** A copy to work in. Without one it reads your folder, and gets no shell. */
   copy?: string;
 }
@@ -61,7 +64,7 @@ async function once(d: Direct, spec: string, sessionId: string | undefined): Pro
     if (!adapter) throw new Error(`There is no "${name}" adapter.`);
     const { callMinutes, idleMinutes } = d.config.limits;
     const effort = d.config.effort[d.role === "plan" || d.role === "work" ? "lead" : d.role === "review" ? "reviewer" : "workers"];
-    result = await adapter.run({ role: d.role, prompt: d.prompt, cwd: d.copy ?? d.repo, shell: Boolean(d.copy) && d.role === "plan", mcp: d.role === "plan" || d.role === "work", model, sessionId, effort, timeoutMs: callMinutes * 60_000, idleMs: idleMinutes * 60_000, signal: abort.signal, onEvent: seat.event });
+    result = await adapter.run({ role: d.role, prompt: d.prompt, cwd: d.copy ?? d.repo, shell: Boolean(d.copy) && d.role === "plan", mcp: d.role === "plan" || d.role === "work", model, sessionId, effort, timeoutMs: callMinutes * 60_000, idleMs: idleMinutes * 60_000, signal: abort.signal, permit: d.permit, onEvent: (event) => (event.kind === "call" ? d.onTool?.(event) : seat.event(event)) });
   } catch (error) {
     result = { ok: false, text: "", usage: noUsage(), error: (error as Error).message };
   }
